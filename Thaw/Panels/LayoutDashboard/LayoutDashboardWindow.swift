@@ -45,7 +45,7 @@ final class LayoutDashboardWindow: NSObject, NSWindowDelegate {
         case .close:
             window.performClose(nil)
         case let .undo(redo):
-            undo(redo: redo, in: window, isEditable: model.pin.isEditable && appState?.layoutFeedback.draft.isEditing != true && appState?.layoutFeedback.screenLayouts.isPreviewingOtherScreen != true)
+            undo(redo: redo, in: window, isEditable: model.pin.isEditable && appState?.layoutFeedback.draft.isEditing != true && appState?.layoutFeedback.screenLayouts.isApplying != true)
         case nil:
             return event
         }

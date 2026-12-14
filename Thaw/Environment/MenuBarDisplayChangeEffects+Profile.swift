@@ -12,9 +12,6 @@ extension MenuBarDisplayChangeEffects {
     /// the apply pending instead of applying the profile a second time.
     func resolveDisplayProfile() async {
         guard profiles.appState?.layoutFeedback.draft.isEditing != true else { return }
-        if let appState = profiles.appState,
-           await appState.layoutFeedback.screenLayouts.applyForCurrentScreen(appState: appState)
-        { return }
         displayProfileSwitch.settle(
             displayUUID: Bridging.getActiveMenuBarDisplayUUID(),
             activeSpaceKey: SpaceInfo.activeSpace().persistentKey,

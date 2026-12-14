@@ -15,11 +15,10 @@ extension AppState {
         displayChangeCoordinator.start()
     }
 
-    /// 焦点从一块屏幕切到另一块时，也运行布局匹配，而不只等待显示器插拔。
+    /// 切屏时仅更新屏幕提示和实际图标缓存，不自动应用手动方案。
     func refreshActiveScreenLayout() async {
-        layoutFeedback.screenLayouts.refreshActiveDisplay(followSelection: !layoutFeedback.draft.isEditing)
+        layoutFeedback.screenLayouts.refreshActiveDisplay()
         if !layoutFeedback.draft.isEditing { layoutFeedback.draft.message = nil }
-        displayEnvironment.noteScreenParametersChanged()
         await itemManager.cacheItemsRegardless(skipRecentMoveCheck: true)
     }
 }

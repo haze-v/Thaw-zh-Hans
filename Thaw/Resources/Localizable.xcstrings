@@ -1,6 +1,86 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Save and Apply" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存并应用"
+          }
+        }
+      }
+    },
+    "Manual Preset" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手动方案"
+          }
+        }
+      }
+    },
+    "Apply to All Displays" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手动应用到所有屏幕"
+          }
+        }
+      }
+    },
+    "Changes stay in this draft until Save applies them to all displays." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖动仅修改草稿，保存后应用到全部屏幕。"
+          }
+        }
+      }
+    },
+    "These are manual presets. Changing screens does not apply them. Applying affects all displays." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅手动应用；切屏不联动，应用会同时影响所有显示器。"
+          }
+        }
+      }
+    },
+    "Layout saved and applied to all displays." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "方案已保存，并应用到所有显示器。"
+          }
+        }
+      }
+    },
+    "Preset manually applied to all displays." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已手动应用到所有显示器。"
+          }
+        }
+      }
+    },
+    "The manual preset could not be applied. Check the menu bar before trying again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能完整应用该方案，请核对菜单栏后重试。"
+          }
+        }
+      }
+    },
     "Current screen: %@ (%@)" : {
       "localizations" : {
         "zh-Hans" : {
