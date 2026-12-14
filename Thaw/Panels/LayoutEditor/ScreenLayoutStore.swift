@@ -15,8 +15,10 @@ enum ScreenLayoutKind: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String { self == .notched ? String(localized: "With Notch") : String(localized: "Without Notch") }
     var other: Self { self == .notched ? .unnotched : .notched }
+    /// 内屏使用有刘海布局，所有外接显示器均使用无刘海布局。
+    static func classify(isBuiltIn: Bool) -> Self { isBuiltIn ? .notched : .unnotched }
     @MainActor static var current: Self? {
-        NSScreen.screenWithActiveMenuBar.map { $0.hasNotch ? .notched : .unnotched }
+        Bridging.getActiveMenuBarDisplayID().map { classify(isBuiltIn: CGDisplayIsBuiltin($0) != 0) }
     }
 }
 
@@ -44,13 +46,42 @@ final class ScreenLayoutStore {
     private(set) var layouts: [String: ScreenLayout] = [:]
     var message: String?
     var lastAppliedContext: String?
+    var lastAttemptContext: String?
+    var automaticApplyTask: Task<Bool, Never>?
+    var pendingContext: String?
+    var automaticGeneration = 0
+    private(set) var activeDisplayID: CGDirectDisplayID?
+    private(set) var activeKind: ScreenLayoutKind?
+    private(set) var activeDisplayName = String(localized: "Unknown")
+    let diagLog = DiagLog(category: "ScreenLayoutStore")
     var activeApplyCount = 0
     var isApplying: Bool { activeApplyCount > 0 }
 
-    var selected: ScreenLayoutKind { selection ?? ScreenLayoutKind.current ?? .unnotched }
-    var isPreviewingOtherScreen: Bool { selected != ScreenLayoutKind.current }
+    var selected: ScreenLayoutKind { selection ?? activeKind ?? ScreenLayoutKind.current ?? .unnotched }
+    var isPreviewingOtherScreen: Bool { selected != activeKind }
 
-    init() { reload() }
+    init() {
+        reload()
+        refreshActiveDisplay(followSelection: false)
+    }
+
+    /// 在焦点切屏时立即更新页面，并取消尚未完成的旧屏幕应用。
+    func refreshActiveDisplay(followSelection: Bool) {
+        guard let id = Bridging.getActiveMenuBarDisplayID() else { return }
+        observeDisplay(id, isBuiltIn: CGDisplayIsBuiltin(id) != 0, name: NSScreen.screen(for: id)?.localizedName ?? String(localized: "Display"), followSelection: followSelection)
+    }
+
+    /// 屏幕改变时清除旧屏幕的成功或失败标记；显式预览保留到下一次切屏。
+    func observeDisplay(_ id: CGDirectDisplayID, isBuiltIn: Bool, name: String, followSelection: Bool) {
+        guard activeDisplayID != id else { return }
+        automaticApplyTask?.cancel()
+        activeDisplayID = id
+        activeKind = ScreenLayoutKind.classify(isBuiltIn: isBuiltIn)
+        activeDisplayName = name
+        lastAppliedContext = nil
+        lastAttemptContext = nil
+        if followSelection { selection = nil }
+    }
 
     /// 刷新另一个设置进程写入的记录，解码失败时明确提示，不覆盖坏文件。
     func reload() {
@@ -67,6 +98,7 @@ final class ScreenLayoutStore {
         Defaults.store.synchronize()
         layouts = updated
         lastAppliedContext = nil
+        lastAttemptContext = nil
         message = nil
         if Defaults.store === UserDefaults.standard {
             DistributedNotificationCenter.default().postNotificationName(Self.changed, object: nil)
@@ -84,7 +116,8 @@ final class ScreenLayoutStore {
 
     /// 与实际显示器和桌面绑定，避免切回同一类屏幕时误用另一个桌面的已应用标记。
     static var currentContext: String? {
-        guard let displayID = Bridging.getActiveMenuBarDisplayID(), let kind = ScreenLayoutKind.current else { return nil }
+        guard let displayID = Bridging.getActiveMenuBarDisplayID() else { return nil }
+        let kind = ScreenLayoutKind.classify(isBuiltIn: CGDisplayIsBuiltin(displayID) != 0)
         return "\(displayID):\(Bridging.getActiveSpaceID()):\(kind.rawValue)"
     }
 

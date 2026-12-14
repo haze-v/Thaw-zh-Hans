@@ -51,7 +51,7 @@ struct LayoutDraftBars: View {
                     row(section)
                 }
             }
-            if let message = draft.message ?? store.message {
+            if let message = store.message ?? draft.message {
                 Text(message).font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -61,7 +61,10 @@ struct LayoutDraftBars: View {
     private var screenLayoutPicker: some View {
         let store = appState.layoutFeedback.screenLayouts
         return VStack(alignment: .leading, spacing: 6) {
+            Text("Current screen: \(store.activeDisplayName) (\(store.activeKind?.title ?? String(localized: "Unknown")))")
+                .font(.caption).foregroundStyle(.secondary)
             Picker("Screen Layout", selection: Binding(get: { store.selected }, set: {
+                store.refreshActiveDisplay(followSelection: false)
                 store.selection = $0
                 appState.layoutFeedback.draft.message = nil
             })) {

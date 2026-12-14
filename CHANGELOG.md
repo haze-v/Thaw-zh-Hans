@@ -35,6 +35,8 @@ the items under New and Fixed.
 
 ### Fixed
 
+- Apply screen layouts when menu bar focus moves between displays, including with Settings closed; use the built-in display for the notch layout and all external displays for the notch-free layout. Cancel obsolete applies, refresh the screen label and only mark an apply successful after verification.
+
 - Keep temporary microphone, camera and live activity indicators out of layout ordering and saved-layout membership verification.
 
 - Save draft layouts as explicit user reorders in Manual arrangement, and refresh preview glyphs when menu bar captures become available.

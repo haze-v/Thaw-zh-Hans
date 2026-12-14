@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Current screen: %@ (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前屏幕：%@（%@）"
+          }
+        }
+      }
+    },
     "With Notch" : {
       "localizations" : {
         "zh-Hans" : {

@@ -122,6 +122,52 @@ struct ScreenLayoutStoreTests {
         world.appState.layoutFeedback.draft.cancel()
     }
 
+    @Test
+    func builtinAndEveryExternalScreenUseDifferentKinds() {
+        #expect(ScreenLayoutKind.classify(isBuiltIn: true) == .notched)
+        #expect(ScreenLayoutKind.classify(isBuiltIn: false) == .unnotched)
+    }
+
+    @Test
+    func focusSwitchUpdatesSelectionWithoutScreenParameterChanges() {
+        let store = ScreenLayoutStore()
+        var display: UInt32 = 900
+        store.observeDisplay(display, isBuiltIn: true, name: "Internal", followSelection: true)
+        let watcher = ActiveMenuBarDisplayWatcher(readDisplayID: { display })
+        watcher.onChange = {
+            store.observeDisplay(display, isBuiltIn: display == 900, name: "External", followSelection: true)
+        }
+        watcher.check()
+        store.selection = .notched
+        store.lastAppliedContext = "old-screen"
+        store.lastAttemptContext = "old-screen"
+        display = 901
+        watcher.check()
+        #expect(store.activeDisplayID == 901)
+        #expect(store.activeKind == .unnotched)
+        #expect(store.selected == .unnotched)
+        #expect(!store.isPreviewingOtherScreen)
+        #expect(store.lastAppliedContext == nil)
+        #expect(store.lastAttemptContext == nil)
+        display = 900
+        watcher.check()
+        #expect(store.selected == .notched)
+    }
+
+    @Test
+    func switchingScreensCancelsTheOldApplyButPreservesAnEditingPreview() {
+        let store = ScreenLayoutStore()
+        store.observeDisplay(900, isBuiltIn: true, name: "Internal", followSelection: true)
+        store.selection = .notched
+        let oldTask = Task { !Task.isCancelled }
+        store.automaticApplyTask = oldTask
+        store.observeDisplay(901, isBuiltIn: false, name: "External", followSelection: false)
+        #expect(oldTask.isCancelled)
+        #expect(store.activeKind == .unnotched)
+        #expect(store.selected == .notched)
+        #expect(store.isPreviewingOtherScreen)
+    }
+
     private func world() -> (LayoutEditorWorld, RecordingSectionController, [MenuBarItem]) {
         let world = LayoutEditorWorld()
         let items = ["A", "B"].map(LayoutEditorWorld.item)

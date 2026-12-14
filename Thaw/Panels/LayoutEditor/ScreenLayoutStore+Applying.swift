@@ -9,9 +9,10 @@ import AppKit
 import MenuBarModel
 
 extension ScreenLayoutStore {
-    /// 自动切屏只应用已保存布局；编辑期间和已有明确的专注、桌面或显示器方案优先。
+    /// 每次切屏只提交最新目标，旧屏幕任务可取消，失败标记不冒充应用成功。
     func applyForCurrentScreen(appState: AppState) async -> Bool {
-        guard let kind = ScreenLayoutKind.current, let displayID = Bridging.getActiveMenuBarDisplayID(), let context = Self.currentContext,
+        refreshActiveDisplay(followSelection: !appState.layoutFeedback.draft.isEditing)
+        guard let displayID = activeDisplayID, let kind = activeKind,
               Self.allowsAutomaticSwitch(
                   isEditing: appState.layoutFeedback.draft.isEditing,
                   focusFilterActive: appState.profileManager.focusFilterActive,
@@ -20,28 +21,57 @@ extension ScreenLayoutStore {
                   display: Bridging.getActiveMenuBarDisplayUUID()
               )
         else { return false }
+        let context = "\(displayID):\(Bridging.getActiveSpaceID()):\(kind.rawValue)"
         reload()
         guard let layout = layout(for: kind) else { return false }
-        guard lastAppliedContext != context else { return true }
-        // 每次切屏只尝试一次，失败不循环重排，避免图标持续跳动。
-        lastAppliedContext = context
+        if pendingContext == context, let task = automaticApplyTask {
+            if !task.isCancelled { return await task.value }
+            lastAttemptContext = nil
+        }
+        guard lastAppliedContext != context, lastAttemptContext != context else { return true }
+        automaticApplyTask?.cancel()
+        automaticGeneration += 1
+        let generation = automaticGeneration
+        lastAttemptContext = context
+        pendingContext = context
+        let task = Task { [weak self] in
+            guard let self else { return false }
+            return await apply(layout, context: context, displayID: displayID, kind: kind, appState: appState)
+        }
+        automaticApplyTask = task
+        let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        if automaticGeneration == generation {
+            automaticApplyTask = nil
+            pendingContext = nil
+        }
+        return result
+    }
+
+    /// 核对实际屏幕、成员和顺序后才记录成功；核对失败保留错误，不循环移动图标。
+    private func apply(_ layout: ScreenLayout, context: String, displayID: CGDirectDisplayID, kind: ScreenLayoutKind, appState: AppState) async -> Bool {
+        guard !Task.isCancelled, Self.currentContext == context else { return false }
         activeApplyCount += 1
         defer { activeApplyCount -= 1 }
+        message = nil
+        diagLog.info("Applying screen layout: display=\(displayID), kind=\(kind.rawValue), context=\(context)")
         let accepted = await LayoutDraftSession.apply(layout: layout, appState: appState)
-        guard !Task.isCancelled, ScreenLayoutKind.current == kind,
-              Bridging.getActiveMenuBarDisplayID() == displayID
-        else {
-            if lastAppliedContext == context { lastAppliedContext = nil }
-            return false
-        }
-        if accepted, let items = await MenuBarItem.getFreshMenuBarItemsForMove(),
-           appState.itemManager.liveOrderConfirmed(layout.order[MenuBarSectionName.visible.rawValue, default: []], section: .visible, controller: appState.menuBarManager.sectionController, items: items),
-           items.allSatisfy({ item in
-               guard let expected = layout.assignments[item.canonicalIdentifier] else { return true }
-               return appState.menuBarManager.sectionController.authoredSection(for: item.canonicalIdentifier).rawValue == expected
-           }),
-           LayoutDraftSession.visibleOrderMatches(layout.order[MenuBarSectionName.visible.rawValue, default: []], items: items, displayID: displayID)
-        {
+        guard !Task.isCancelled, Self.currentContext == context else { return false }
+        let items = await MenuBarItem.getFreshMenuBarItemsForMove()
+        let confirmed = accepted && items.map {
+            appState.itemManager.liveOrderConfirmed(layout.order[MenuBarSectionName.visible.rawValue, default: []], section: .visible, controller: appState.menuBarManager.sectionController, items: $0) &&
+                $0.allSatisfy { item in
+                    guard let expected = layout.assignments[item.canonicalIdentifier] else { return true }
+                    return appState.menuBarManager.sectionController.authoredSection(for: item.canonicalIdentifier).rawValue == expected
+                } && LayoutDraftSession.visibleOrderMatches(layout.order[MenuBarSectionName.visible.rawValue, default: []], items: $0, displayID: displayID)
+        } == true
+        let observed = items?.filter {
+            $0.isOnScreen && CGDisplayBounds(displayID).intersects($0.bounds) &&
+                layout.assignments[$0.canonicalIdentifier] == MenuBarSectionName.visible.rawValue
+        }.sorted { $0.bounds.minX < $1.bounds.minX }.map(\.canonicalIdentifier) ?? []
+        diagLog.info("Screen layout order: display=\(displayID), expected=\(layout.order[MenuBarSectionName.visible.rawValue, default: []]), observed=\(observed)")
+        diagLog.info("Screen layout verification: display=\(displayID), kind=\(kind.rawValue), accepted=\(accepted), confirmed=\(confirmed)")
+        if confirmed {
+            lastAppliedContext = context
             await appState.itemManager.cacheItemsRegardless(skipRecentMoveCheck: true)
         } else {
             message = String(localized: "The screen layout could not be verified. Open Layout to review it before saving.")

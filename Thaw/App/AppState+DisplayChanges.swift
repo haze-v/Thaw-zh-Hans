@@ -14,4 +14,12 @@ extension AppState {
         )
         displayChangeCoordinator.start()
     }
+
+    /// 焦点从一块屏幕切到另一块时，也运行布局匹配，而不只等待显示器插拔。
+    func refreshActiveScreenLayout() async {
+        layoutFeedback.screenLayouts.refreshActiveDisplay(followSelection: !layoutFeedback.draft.isEditing)
+        if !layoutFeedback.draft.isEditing { layoutFeedback.draft.message = nil }
+        displayEnvironment.noteScreenParametersChanged()
+        await itemManager.cacheItemsRegardless(skipRecentMoveCheck: true)
+    }
 }

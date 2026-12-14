@@ -102,6 +102,7 @@ extension LayoutDraftSession {
                 itemSectionMap: layout.assignments,
                 itemOrder: layout.order
             ) else { return false }
+            guard !Task.isCancelled else { return false }
             // 手动模式拒绝方案自动重排，保存草稿还需以用户编辑的身份提交实际顺序。
             guard let hold = await manager.repairs.enterForUserEdit() else { return false }
             defer { manager.repairs.leave(hold) }
