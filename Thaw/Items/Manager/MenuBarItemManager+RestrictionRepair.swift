@@ -5,6 +5,7 @@
 //  Copyright (Thaw) © 2026 Toni Förster
 //  Licensed under the GNU GPLv3
 
+import Algorithms
 import Cocoa
 import CoreGraphics
 import MenuBarModel
@@ -13,87 +14,32 @@ import ThawCapture
 // MARK: - Restriction repair
 
 extension MenuBarItemManager {
-    /// Whether the kit's restriction was rebuilt recently enough that
-    /// automatic visible-section reorders should stand down. The image cache's
-    /// volatility recording reads it too, since a reflow shifts every crop.
-    var isWithinRestrictionReflowSettleWindow: Bool {
-        guard let lastRestrictionChange = lastRestrictionChangeTimestamp else {
-            return false
-        }
-        return lastRestrictionChange.duration(to: .now) < Self.restrictionChangeLayoutSettleWindow
-    }
-
     /// Forgets every stranded verdict after a positions reset, since the bar
     /// they described no longer exists. Otherwise the repair keeps skipping
     /// items it gave up on before the reset.
     func forgetStrandedRepairs() {
         failureLedger.removeAll()
-        boundaryRepairBreaker.rearmAll()
-    }
-
-    /// How long a Thaw press may take to flip the active display before a
-    /// display switch counts as the user's.
-    private static let selfInflictedDisplayChangeWindow: Duration = .seconds(6)
-
-    /// Marks the active display as about to change because of a Thaw press.
-    func noteSelfInflictedDisplayChange() {
-        selfInflictedDisplayChangeUntil = ContinuousClock.now.advanced(
-            by: Self.selfInflictedDisplayChangeWindow
-        )
+        boundaryRepair.breaker.rearmAll()
     }
 
     /// Records that the kit's restriction was torn down and rebuilt.
     /// The OS reflows the whole bar; defer saved-layout re-apply until geometry settles.
     func noteRestrictionChange() {
         layoutPublication.invalidate()
-        lastRestrictionChangeTimestamp = .now
+        barSettling.note(.restrictionChanged)
         schedulePostRestrictionRepair(cause: .restrictionChanged)
     }
 
     func schedulePostRestrictionRepair(cause: RepairOrchestrator.Cause) {
         // Hiding still invalidates geometry, but manual arrangement never
         // schedules corrective pulses, unparking, or boundary moves.
-        guard !arrangementIsManual, !isInStartupSettling, !isNotificationCenterLayoutSuspended else {
+        guard !arrangementIsManual, !barSettling.isSettling, !isNotificationCenterLayoutSuspended else {
             PendingPassTeardown.callOff([.postRestrictionRepair], of: self, on: repairs)
             return
         }
         repairs.request(.postRestrictionRepair, cause: cause)
-        // A repair pass re-applies the restriction and lands back here.
-        // Cancelling it would escalate its in-flight write to a racing drag,
-        // so coalesce into one more pass instead.
-        if isRunningPostRestrictionRepair {
-            postRestrictionRepairNeedsRerun = true
-            return
-        }
-        postRestrictionRepairTask?.cancel()
-        postRestrictionRepairNeedsRerun = false
-        postRestrictionRepairTask = Task { @MainActor [weak self] in
-            // Nudging MenuBarAgent mid-reflow parks collateral items at y≈1413;
-            // the wait also absorbs multi-hide bursts.
-            do {
-                try await Task.sleep(for: .milliseconds(1200))
-            } catch {
-                return
-            }
-            guard let self else { return }
-            self.isRunningPostRestrictionRepair = true
-            defer {
-                self.isRunningPostRestrictionRepair = false
-                self.postRestrictionRepairNeedsRerun = false
-            }
-            guard var stillParked = await self.repairVisibleLayoutInRepairLane() else { return }
-            var poll = 0
-            while poll < 4, stillParked || self.postRestrictionRepairNeedsRerun {
-                self.postRestrictionRepairNeedsRerun = false
-                do {
-                    try await Task.sleep(for: .seconds(1))
-                } catch {
-                    return
-                }
-                guard let parked = await self.repairVisibleLayoutInRepairLane() else { return }
-                stillParked = parked
-                poll += 1
-            }
+        restrictionRepairSchedule.schedule { [weak self] in
+            await self?.repairVisibleLayoutInRepairLane()
         }
     }
 
@@ -103,14 +49,15 @@ extension MenuBarItemManager {
     private func repairVisibleLayoutInRepairLane() async -> Bool? {
         let read: () async -> PostRestrictionReading? = {
             // A pass that will return at once must not take a picture first.
-            guard !self.arrangementIsManual, !self.isInStartupSettling, !self.isNotificationCenterLayoutSuspended,
-                  self.appState?.menuBarManager.shouldDeferBarMutation != true
+            guard !self.arrangementIsManual, !self.barSettling.isSettling, !self.isNotificationCenterLayoutSuspended,
+                  self.barSettling.hold(for: .barMutation) == nil
             else { return nil }
-            let displayID = Bridging.getActiveMenuBarDisplayID() ?? CGMainDisplayID()
-            guard self.appState?.menuBarManager.sectionController.isNativeOverflowActive(on: displayID) != true else { return nil }
-            let items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
+            let displayID = Bridging.activeMenuBarDisplayID
+            guard self.sectionController?.isNativeOverflowActive(on: displayID) != true else { return nil }
+            let items = await MenuBarItem.getMenuBarItems()
+
             let capture = await ScreenCapture.captureMenuBarHostingWindowAsync(displayID: displayID)
-            guard displayID == (Bridging.getActiveMenuBarDisplayID() ?? CGMainDisplayID()) else { return nil }
+            guard displayID == (Bridging.activeMenuBarDisplayID) else { return nil }
             return PostRestrictionReading(items: items, displayID: displayID, barCapture: capture)
         }
         return await RepairTurn.run(.postRestrictionRepair, on: repairs, read: read) { items, permit, writing in
@@ -127,36 +74,37 @@ extension MenuBarItemManager {
         permit: consuming StoreWritePermit,
         writing: RepairTurn.Writing
     ) async -> Bool {
-        guard !arrangementIsManual, !isInStartupSettling, !Task.isCancelled,
+        guard !arrangementIsManual, !barSettling.isSettling, !Task.isCancelled,
               !isNotificationCenterLayoutSuspended
         else { return false }
-        if appState?.menuBarManager.shouldDeferBarMutation == true {
+        if barSettling.hold(for: .barMutation) != nil {
             MenuBarItemManager.diagLog.debug(
                 "post-restriction repair: deferred; native menu bar unavailable/transitioning"
             )
             return true
         }
 
-        guard let appState else {
+        guard let controller = sectionController else {
             MenuBarItemManager.diagLog.debug("post-restriction repair: skipped, missing app state")
             return false
         }
-        let controller = appState.menuBarManager.sectionController
 
-        let displayBeforeRead = Bridging.getActiveMenuBarDisplayID() ?? CGMainDisplayID()
+        let displayBeforeRead = Bridging.activeMenuBarDisplayID
         if let readBeforeTurn, !readBeforeTurn.covers(displayBeforeRead) { return true }
-        var liveItems = if let readBeforeTurn { readBeforeTurn.items } else { await MenuBarItem.getMenuBarItems(option: .activeSpace) }
+        var liveItems = if let readBeforeTurn { readBeforeTurn.items } else { await MenuBarItem.getMenuBarItems() }
+
         guard !arrangementIsManual, !Task.isCancelled else { return false }
         // Nothing is written yet. Step aside for the user; the next poll retries.
         guard !repairs.userWorkIsWaiting else { return true }
 
         // A pulse can re-blank hiding-unsupported apps, so pulse only when
         // supported visible items are parked or blank.
-        let displayID = Bridging.getActiveMenuBarDisplayID() ?? CGMainDisplayID()
+        let displayID = Bridging.activeMenuBarDisplayID
         guard displayID == displayBeforeRead, !ControlOrderRules.framesSpanSeveralBars(liveItems) else { return true }
         // Overflow retains phantom AX frames. Pulsing or reseating those items
         // can displace a different icon, so wait for a real restriction change.
-        guard !controller.isNativeOverflowActive(on: displayID) else { return false }
+        guard sectionController?.isNativeOverflowActive(on: displayID) != true else { return false }
+
         // macOS can move the bar to a new main display after the display settle
         // ends. Until the cache follows, every visible item reads as parked.
         if let cachedDisplayID = itemDisplayID, cachedDisplayID != displayID {
@@ -165,82 +113,53 @@ extension MenuBarItemManager {
             )
             return true
         }
-        let liveItemIDs = Set(liveItems.map(PostRestrictionRepairItemID.init))
-        postRestrictionUnrepairableItemIDs.formIntersection(liveItemIDs)
-        boundaryRepairBreaker.prune(keeping: liveItemIDs)
-
-        // A strand given up on in an earlier launch starts this one suppressed,
-        // instead of repeating the failed passes that rewrite its neighbours'
-        // order. Seeded once per item; the cooldown still re-arms it.
-        let carriedStrands = liveItems.filter { item in
-            let id = PostRestrictionRepairItemID(item)
-            return !seededStrandedRepairItemIDs.contains(id) && failureLedger.strandedMarked(item)
-        }
-        for item in carriedStrands {
-            let id = PostRestrictionRepairItemID(item)
-            seededStrandedRepairItemIDs.insert(id)
-            boundaryRepairBreaker.suppress(id)
-        }
-        if !carriedStrands.isEmpty {
+        let entry = boundaryRepair.beginPass(
+            liveItems: liveItems,
+            displayID: displayID,
+            isStrandedMarked: { failureLedger.strandedMarked($0) },
+            displayChangeIsThawPress: { barSettling.takeThawPressDisplayFlip() }
+        )
+        if !entry.carriedStrands.isEmpty {
             MenuBarItemManager.diagLog.info(
-                "post-restriction repair: carrying \(carriedStrands.count) stranded item(s) over from an earlier launch: " +
-                    carriedStrands.map(\.logString).joined(separator: ", ")
+                "post-restriction repair: carrying \(entry.carriedStrands.count) stranded item(s) over from an earlier launch: " +
+                    entry.carriedStrands.map(\.logString).joined(separator: ", ")
             )
         }
-
-        // A display change re-seats the bar, so suppressed strands re-arm.
-        // Not when Thaw's own press activated another display: that would
-        // re-ladder the band under an open menu.
-        if let last = lastBoundaryRepairDisplayID, last != displayID {
-            if let until = selfInflictedDisplayChangeUntil, ContinuousClock.now < until {
-                MenuBarItemManager.diagLog.debug(
-                    "post-restriction repair: display change came from Thaw's own press; not re-arming strands"
-                )
-                selfInflictedDisplayChangeUntil = nil
-            } else {
-                if boundaryRepairBreaker.suppressedCount > 0 {
-                    MenuBarItemManager.diagLog.info(
-                        "post-restriction repair: display changed; re-arming " +
-                            "\(boundaryRepairBreaker.suppressedCount) suppressed boundary strand(s)"
-                    )
-                }
-                boundaryRepairBreaker.rearmAll()
-            }
-        }
-        lastBoundaryRepairDisplayID = displayID
-
-        // An expired suppression re-arms: the strand may have been fighting a
-        // transient writer that has since settled.
-        let rearmed = boundaryRepairBreaker.rearmExpired(
-            now: .now, cooldown: MenuBarItemManager.boundaryRepairSuppressionCooldown
-        )
-        if rearmed > 0 {
+        switch entry.displayChange {
+        case .causedByThawPress:
+            MenuBarItemManager.diagLog.debug(
+                "post-restriction repair: display change came from Thaw's own press; not re-arming strands"
+            )
+        case let .rearmed(suppressedCount) where suppressedCount > 0:
             MenuBarItemManager.diagLog.info(
-                "post-restriction repair: suppression cooldown elapsed; re-arming \(rearmed) boundary strand(s)"
+                "post-restriction repair: display changed; re-arming " +
+                    "\(suppressedCount) suppressed boundary strand(s)"
+            )
+        case .rearmed, nil:
+            break
+        }
+        if entry.rearmedExpired > 0 {
+            MenuBarItemManager.diagLog.info(
+                "post-restriction repair: suppression cooldown elapsed; re-arming \(entry.rearmedExpired) boundary strand(s)"
             )
         }
 
         // Suppressed strands are excluded: a pulse cannot fix them and only
         // re-runs the expensive blank-detection captures.
         let pulseCandidates = liveItems.filter {
-            !$0.isControlItem &&
-                !$0.tag.isHidingUnsupported &&
-                !postRestrictionUnrepairableItemIDs.contains(PostRestrictionRepairItemID($0)) &&
-                !boundaryRepairBreaker.isSuppressed(PostRestrictionRepairItemID($0)) &&
-                !failureLedger.cannotCompleteMarked($0) &&
-                controller.section(for: $0) == .visible
+            isRestrictionRepairCandidate($0, controller: controller) &&
+                !boundaryRepair.breaker.isSuppressed(PostRestrictionRepairItemID($0))
         }
         var liveParkedIDs = ParkedItems.parkedSetAndBarMidY(in: liveItems, screens: BarAxis.liveDisplayBounds()).parkedIDs
-        let prePulseParked = pulseCandidates.filter { liveParkedIDs.contains($0.windowID) }
-        let prePulseOnBand = pulseCandidates.filter { !liveParkedIDs.contains($0.windowID) }
+        let (prePulseOnBand, prePulseParked) = pulseCandidates.partitioned { liveParkedIDs.contains($0.windowID) }
         // The picture came with the reading when there is one, so the lane does not wait on a capture.
         let prePulseBlank = if let readBeforeTurn, readBeforeTurn.covers(displayID) {
             readBeforeTurn.blankTags(among: prePulseOnBand)
         } else {
-            await appState.imageCache.itemsRenderingBlank(among: prePulseOnBand, displayID: displayID)
+            await host.itemsRenderingBlank(prePulseOnBand, displayID)
         }
         guard !arrangementIsManual, !Task.isCancelled else { return false }
-        guard displayID == (Bridging.getActiveMenuBarDisplayID() ?? CGMainDisplayID()) else { return true }
+        guard displayID == (Bridging.activeMenuBarDisplayID) else { return true }
         // Without a reading the blank check took a capture and can be slow. Still nothing written.
         guard !writing.userWorkIsWaiting else { return true }
         let needsPulse = !prePulseParked.isEmpty || !prePulseBlank.isEmpty
@@ -255,7 +174,7 @@ extension MenuBarItemManager {
             } catch {
                 return false
             }
-            liveItems = await MenuBarItem.getMenuBarItems(option: .activeSpace)
+            liveItems = await MenuBarItem.getMenuBarItems()
             guard !arrangementIsManual, !Task.isCancelled else { return false }
             liveParkedIDs = ParkedItems.parkedSetAndBarMidY(in: liveItems, screens: BarAxis.liveDisplayBounds()).parkedIDs
         } else if !needsPulse {
@@ -268,14 +187,7 @@ extension MenuBarItemManager {
         // and retry signals. Their glyphs may transiently blank on assertion
         // reflows, but repeatedly pulsing can make that worse.
         var failedUnparkIDs = Set<CGWindowID>()
-        let parkedVisible = liveItems.filter {
-            !$0.isControlItem &&
-                !$0.tag.isHidingUnsupported &&
-                !postRestrictionUnrepairableItemIDs.contains(PostRestrictionRepairItemID($0)) &&
-                !failureLedger.cannotCompleteMarked($0) &&
-                controller.section(for: $0) == .visible &&
-                liveParkedIDs.contains($0.windowID)
-        }
+        let parkedVisible = liveItems.filter { isRestrictionRepairCandidate($0, controller: controller) && liveParkedIDs.contains($0.windowID) }
         // x == -1 means macOS had no room to draw the item, which a move
         // cannot fix. The overflow budget conceals from the left until they fit.
         let droppedOffBar = parkedVisible.filter { $0.bounds.minX == MenuBarItemGeometry.transientSentinelX }
@@ -286,7 +198,13 @@ extension MenuBarItemManager {
             )
         }
         let unparkable = parkedVisible.filter { $0.bounds.minX != MenuBarItemGeometry.transientSentinelX }
-        if !unparkable.isEmpty, let anchor = unparkAnchorAmong(liveItems: liveItems, controller: controller) {
+        if !unparkable.isEmpty,
+           let anchor = PostRestrictionUnpark.anchor(
+               among: liveItems,
+               screens: BarAxis.liveDisplayBounds(),
+               sectionOf: controller.section(for:)
+           )
+        {
             MenuBarItemManager.diagLog.info(
                 "post-restriction repair: unparking \(unparkable.count) off-band item(s) " +
                     "using anchor \(anchor.logString)"
@@ -298,63 +216,36 @@ extension MenuBarItemManager {
                     MenuBarItemManager.diagLog.debug("post-restriction repair: stepping aside for user work between unparks")
                     return true
                 }
-                let freshItems = await MenuBarItem.getMenuBarItems(option: .activeSpace)
+                let freshItems = await MenuBarItem.getMenuBarItems()
                 guard !arrangementIsManual, !Task.isCancelled else { return false }
-                guard let currentAnchor = unparkAnchorAmong(liveItems: freshItems, controller: controller) else {
+                guard let currentAnchor = PostRestrictionUnpark.anchor(
+                    among: freshItems,
+                    screens: BarAxis.liveDisplayBounds(),
+                    sectionOf: controller.section(for:)
+                ) else {
                     break
                 }
                 do {
                     try await unparkVisibleItemAfterRestrictionReflow(
                         item: item,
                         anchor: currentAnchor,
-                        anchorFallbacks: unparkAnchorFallbacks(for: currentAnchor, among: freshItems)
-                    )
-                } catch EventError.destinationAnchorLost {
-                    guard !arrangementIsManual, !Task.isCancelled else { return false }
-                    failedUnparkIDs.insert(item.windowID)
-                    postRestrictionUnrepairableItemIDs.insert(PostRestrictionRepairItemID(item))
-                    // Every anchor vanished mid-drop, which says nothing about
-                    // the item, so suppress for the session only.
-                    MenuBarItemManager.diagLog.warning(
-                        "post-restriction repair: anchors for \(item.logString) vanished mid-drop; skipping without a persisted verdict"
-                    )
-                } catch let EventError.itemNotMovable(_, refusal) {
-                    guard !arrangementIsManual, !Task.isCancelled else { return false }
-                    failedUnparkIDs.insert(item.windowID)
-                    postRestrictionUnrepairableItemIDs.insert(PostRestrictionRepairItemID(item))
-                    // Persist the verdict across relaunch, except for a refusal
-                    // the user can lift in Settings.
-                    if refusal == .requiresExperimentalHiding {
-                        MenuBarItemManager.diagLog.info(
-                            "post-restriction repair: \(item.logString) refused pending the system-item-hiding gate; \"won't move\" verdict not persisted"
+                        anchorFallbacks: PostRestrictionUnpark.fallbacks(
+                            for: currentAnchor,
+                            among: freshItems,
+                            screens: BarAxis.liveDisplayBounds(),
+                            experimentalSystemItemHiding: configuration.enableExperimentalSystemItemHiding
                         )
-                    } else {
-                        failureLedger.recordFailure(for: item, kind: .cannotComplete)
-                        MenuBarItemManager.diagLog.warning(
-                            "post-restriction repair: suppressing future repair pulses for unmovable \(item.logString)" +
-                                " (reason: \(refusal.map(String.init(describing:)) ?? "none"))"
-                        )
-                    }
-                } catch EventError.cannotComplete {
-                    guard !arrangementIsManual, !Task.isCancelled else { return false }
-                    failedUnparkIDs.insert(item.windowID)
-                    postRestrictionUnrepairableItemIDs.insert(PostRestrictionRepairItemID(item))
-                    failureLedger.recordFailure(for: item, kind: .cannotComplete)
-                    MenuBarItemManager.diagLog.warning(
-                        "post-restriction repair: suppressing future repair pulses after move could not complete for \(item.logString)"
                     )
-                } catch is CancellationError {
-                    return false
                 } catch {
-                    guard !arrangementIsManual, !Task.isCancelled else { return false }
+                    let failure = PostRestrictionUnpark.failure(for: error)
+                    guard failure != .cancelled, !arrangementIsManual, !Task.isCancelled else { return false }
+                    // Skipped for the rest of the session; the ledger hears only what the failure says about the item.
                     failedUnparkIDs.insert(item.windowID)
-                    postRestrictionUnrepairableItemIDs.insert(PostRestrictionRepairItemID(item))
-                    // A one-off error is not a persisted verdict, it may not
-                    // mean the item is unmovable.
-                    failureLedger.recordFailure(for: item, kind: .other)
-                    MenuBarItemManager.diagLog.warning(
-                        "post-restriction repair: suppressing future repair pulses after move failed for \(item.logString): \(error)"
-                    )
+                    boundaryRepair.unrepairableItemIDs.insert(PostRestrictionRepairItemID(item))
+                    if let kind = failure.ledgerKind {
+                        failureLedger.recordFailure(for: item, kind: kind)
+                    }
+                    logUnparkFailure(failure, of: item, error: error)
                 }
             }
         } else if unparkable.isEmpty {
@@ -376,7 +267,7 @@ extension MenuBarItemManager {
             let strand = await repairVisibleItemsSeatedAmongHidden(
                 liveItems: liveItems,
                 controller: controller,
-                experimentalSystemItemHiding: appState.settings.advanced.enableExperimentalSystemItemHiding,
+                experimentalSystemItemHiding: configuration.enableExperimentalSystemItemHiding,
                 hiddenControlItemWindowID: controlItemWindowIDs.hidden,
                 alwaysHiddenControlItemWindowID: controlItemWindowIDs.alwaysHidden,
                 whileRevealing: nil,
@@ -397,9 +288,9 @@ extension MenuBarItemManager {
 
         await cacheItemsRegardless(skipRecentMoveCheck: true, skipSavedLayoutApply: true)
         guard !Task.isCancelled else { return false }
-        await appState.imageCache.refreshAfterReorder()
+        await host.refreshImagesAfterReorder()
         guard !Task.isCancelled else { return false }
-        appState.hidEventManager.refreshMenuBarItemBoundsLookup()
+        host.refreshItemBoundsLookup()
 
         // No pulse, so nothing to confirm and no second read of the bar. A strand attempted
         // above keeps the loop alive, since the agent needs a beat to re-seat it.
@@ -407,24 +298,20 @@ extension MenuBarItemManager {
             return strandNeedsRetry
         }
 
-        let afterItems = await MenuBarItem.getMenuBarItems(option: .activeSpace)
-        guard !Task.isCancelled else { return false }
+        let afterItems = await MenuBarItem.getMenuBarItems()
+        // The blank check reads this display's picture, so a bar that has moved since retries instead.
+        guard !Task.isCancelled, Bridging.activeMenuBarDisplayID == displayID else { return !Task.isCancelled }
         let (_, afterParkedIDs) = ParkedItems.parkedSetAndBarMidY(in: afterItems, screens: BarAxis.liveDisplayBounds())
-        // Hiding-unsupported items are excluded: their transient blanks would
-        // drive repeated pulses.
+        // Hiding-unsupported items and the ones given up on are excluded, as
+        // before the pulse: their blanks would drive repeated pulses.
         let onBandVisibleItems = afterItems.filter {
-            !$0.isControlItem &&
-                !$0.tag.isHidingUnsupported &&
-                !boundaryRepairBreaker.isSuppressed(PostRestrictionRepairItemID($0)) &&
-                controller.section(for: $0) == .visible &&
+            isRestrictionRepairCandidate($0, controller: controller) &&
+                !boundaryRepair.breaker.isSuppressed(PostRestrictionRepairItemID($0)) &&
                 !afterParkedIDs.contains($0.windowID)
         }
 
         // Confirm the pulse resolved the blanks; true re-enters the retry loop.
-        let blankTags = await appState.imageCache.itemsRenderingBlank(
-            among: onBandVisibleItems,
-            displayID: displayID
-        )
+        let blankTags = await host.itemsRenderingBlank(onBandVisibleItems, displayID)
         if !blankTags.isEmpty {
             MenuBarItemManager.diagLog.info(
                 "post-restriction repair: \(blankTags.count) on-band item(s) still blank after pulse, will retry"
@@ -432,71 +319,51 @@ extension MenuBarItemManager {
         }
 
         let stillParked = afterItems.contains {
-            !$0.isControlItem &&
-                !$0.tag.isHidingUnsupported &&
-                !postRestrictionUnrepairableItemIDs.contains(PostRestrictionRepairItemID($0)) &&
-                !boundaryRepairBreaker.isSuppressed(PostRestrictionRepairItemID($0)) &&
-                !failureLedger.cannotCompleteMarked($0) &&
+            isRestrictionRepairCandidate($0, controller: controller) &&
+                !boundaryRepair.breaker.isSuppressed(PostRestrictionRepairItemID($0)) &&
                 !failedUnparkIDs.contains($0.windowID) &&
-                controller.section(for: $0) == .visible &&
                 afterParkedIDs.contains($0.windowID)
         }
 
         return stillParked || !blankTags.isEmpty || strandNeedsRetry
     }
 
-    private func unparkAnchorAmong(
-        liveItems: [MenuBarItem],
-        controller: any MenuBarSectionControlling
-    ) -> MenuBarItem? {
-        let screens = BarAxis.liveDisplayBounds()
-        let onBand = liveItems.filter { !$0.isParkedOffMenuBarBand(among: liveItems, screens: screens) }
-        if let control = onBand.first(where: { $0.tag.matchesVisibleControlItem }) {
-            return control
-        }
-        return onBand
-            .filter { !$0.isControlItem && controller.section(for: $0) == .visible }
-            .max(by: { $0.bounds.midX < $1.bounds.midX })
+    /// A Visible item the repair may pulse or unpark: no control item, no hiding-unsupported app,
+    /// and nothing this session or the failure ledger has given up on.
+    private func isRestrictionRepairCandidate(_ item: MenuBarItem, controller: any MenuBarSectionControlling) -> Bool {
+        !item.isControlItem &&
+            !item.tag.isHidingUnsupported &&
+            !boundaryRepair.unrepairableItemIDs.contains(PostRestrictionRepairItemID(item)) &&
+            !failureLedger.cannotCompleteMarked(item) &&
+            controller.section(for: item) == .visible
     }
 
-    /// The anchor's nearest orderable neighbours, taken from the same scan
-    /// because a later scan may no longer be trustworthy.
-    private func unparkAnchorFallbacks(
-        for anchor: MenuBarItem,
-        among liveItems: [MenuBarItem]
-    ) -> [MoveDestination] {
-        let experimentalSystemItemHiding = appState?.settings.advanced
-            .enableExperimentalSystemItemHiding ?? false
-        let screens = BarAxis.liveDisplayBounds()
-        let ordered = MenuBarItem.sortByLeadingEdge(
-            liveItems.filter {
-                !$0.isSystemClone &&
-                    !$0.isNativeOverflowControl &&
-                    !$0.isControlItem &&
-                    $0.bounds.width > 0 &&
-                    !$0.isParkedOffMenuBarBand(among: liveItems, screens: screens)
-            }
-        )
-        guard let anchorIndex = ordered.firstIndex(where: {
-            $0.uniqueIdentifier == anchor.uniqueIdentifier
-        }) else {
-            return []
+    private func logUnparkFailure(_ failure: PostRestrictionUnpark.Failure, of item: MenuBarItem, error: any Error) {
+        switch failure {
+        case .cancelled:
+            break
+        case .anchorsLost:
+            MenuBarItemManager.diagLog.warning(
+                "post-restriction repair: anchors for \(item.logString) vanished mid-drop; skipping without a persisted verdict"
+            )
+        case .awaitsExperimentalHiding:
+            MenuBarItemManager.diagLog.info(
+                "post-restriction repair: \(item.logString) refused pending the system-item-hiding gate; \"won't move\" verdict not persisted"
+            )
+        case let .notMovable(refusal):
+            MenuBarItemManager.diagLog.warning(
+                "post-restriction repair: suppressing future repair pulses for unmovable \(item.logString)" +
+                    " (reason: \(refusal.map(String.init(describing:)) ?? "none"))"
+            )
+        case .cannotComplete:
+            MenuBarItemManager.diagLog.warning(
+                "post-restriction repair: suppressing future repair pulses after move could not complete for \(item.logString)"
+            )
+        case .other:
+            MenuBarItemManager.diagLog.warning(
+                "post-restriction repair: suppressing future repair pulses after move failed for \(item.logString): \(error)"
+            )
         }
-
-        var chain = [MoveDestination]()
-        if let left = ordered[..<anchorIndex].last(where: {
-            $0.isPhysicallyOrderable(experimentalSystemItemHiding: experimentalSystemItemHiding)
-        }) {
-            chain.append(.rightOfItem(left))
-        }
-        if anchorIndex + 1 < ordered.count,
-           let right = ordered[(anchorIndex + 1)...].first(where: {
-               $0.isPhysicallyOrderable(experimentalSystemItemHiding: experimentalSystemItemHiding)
-           })
-        {
-            chain.append(.leftOfItem(right))
-        }
-        return chain
     }
 
     private func unparkVisibleItemAfterRestrictionReflow(
@@ -510,7 +377,7 @@ extension MenuBarItemManager {
         try await move(
             item: item,
             to: .leftOfItem(anchor),
-            options: ItemMoveOptions(skipInputPause: true, allowParkedOffMenuBarSource: true, anchorFallbacks: anchorFallbacks)
+            options: ItemMoveOptions(allowParkedOffMenuBarSource: true, anchorFallbacks: anchorFallbacks)
         )
     }
 }

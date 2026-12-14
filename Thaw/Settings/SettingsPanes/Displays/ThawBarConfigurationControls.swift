@@ -22,7 +22,12 @@ struct ThawBarConfigurationControls<ExtraControls: View>: View {
     @Binding var layout: ThawBarLayout
     @Binding var gridColumns: Int
     @Binding var itemScale: Double
+    @Binding var itemSpacing: Double
+    @Binding var trimsItemMargins: Bool
 
+    /// App-wide, so only the Thaw Bar page passes it; the template for new displays has no row for it.
+    private let shortcutPlacement: Binding<ThawBarShortcutPlacement>?
+    private let useThawBarForAlwaysHidden: Bool
     private let context: Context
     private let extraControls: () -> ExtraControls
 
@@ -33,6 +38,10 @@ struct ThawBarConfigurationControls<ExtraControls: View>: View {
         layout: Binding<ThawBarLayout>,
         gridColumns: Binding<Int>,
         itemScale: Binding<Double>,
+        itemSpacing: Binding<Double>,
+        trimsItemMargins: Binding<Bool>,
+        shortcutPlacement: Binding<ThawBarShortcutPlacement>? = nil,
+        useThawBarForAlwaysHidden: Bool = false,
         context: Context,
         @ViewBuilder extraControls: @escaping () -> ExtraControls
     ) {
@@ -42,35 +51,51 @@ struct ThawBarConfigurationControls<ExtraControls: View>: View {
         _layout = layout
         _gridColumns = gridColumns
         _itemScale = itemScale
+        _itemSpacing = itemSpacing
+        _trimsItemMargins = trimsItemMargins
+        self.shortcutPlacement = shortcutPlacement
+        self.useThawBarForAlwaysHidden = useThawBarForAlwaysHidden
         self.context = context
         self.extraControls = extraControls
     }
 
     var body: some View {
-        ThawPillPicker(
-            "Show hidden items",
-            selection: presentation,
-            options: HiddenItemsPresentation.allCases.map {
-                ThawPillPicker.Option($0, title: $0.localized, systemImage: $0.systemImage)
-            }
-        )
-        .annotation { presentationAnnotation }
+        Toggle("\(Constants.displayName) Bar", isOn: thawBarSwitch)
+            .settingsSearchAnchor("displays.useThawBar")
+            .annotation { thawBarAnnotation }
+
+        Toggle("Always show hidden items", isOn: alwaysShowSwitch)
+            .settingsSearchAnchor("displays.alwaysShowHiddenItems")
+            .disabled(isAlwaysShowDisabled)
+            .annotation { alwaysShowAnnotation }
 
         extraControls()
 
-        if presentation.wrappedValue == .thawBar {
+        if useThawBar || useThawBarForAlwaysHidden {
             ThawPicker("Location", selection: $location) {
                 ForEach(ThawBarLocation.allCases) { location in
                     Text(location.localized).tag(location)
                 }
             }
+            .settingsSearchAnchor("displays.thawBarLocation")
             .annotation { locationAnnotation }
+
+            if let shortcutPlacement {
+                ThawPicker("When opened by a shortcut", selection: shortcutPlacement) {
+                    ForEach(ThawBarShortcutPlacement.allCases) { placement in
+                        Text(placement.localized).tag(placement)
+                    }
+                }
+                .settingsSearchAnchor("general.thawBarLocationOnHotkey")
+                .annotation { shortcutPlacementAnnotation(shortcutPlacement.wrappedValue) }
+            }
 
             ThawPillPicker(
                 "Arrangement",
                 selection: $layout,
                 options: ThawBarLayout.allCases.map { ThawPillPicker.Option($0, title: $0.localized, systemImage: $0.systemImage) }
             )
+            .settingsSearchAnchor("displays.thawBarLayout")
             .annotation { layoutAnnotation }
 
             if layout == .grid {
@@ -85,36 +110,54 @@ struct ThawBarConfigurationControls<ExtraControls: View>: View {
             }
 
             ThawBarItemSizeRow(scale: $itemScale)
+                .settingsSearchAnchor("displays.thawBarItemSize")
+
+            SliderRow("Item spacing", value: $itemSpacing, in: ThawBarItemSize.itemSpacingRange, step: ThawBarItemSize.itemSpacingStep) { value in
+                Text(verbatim: "\(Int(value)) pt")
+            }
+            .settingsSearchAnchor("displays.thawBarItemSpacing")
+            .annotation("Space added between items in the \(Constants.displayName) Bar. It doesn't change the menu bar spacing.")
+
+            Toggle("Trim space around items", isOn: $trimsItemMargins)
+                .settingsSearchAnchor("displays.thawBarTrimsItemMargins")
+                .annotation("Removes the empty space around each item, so items are spaced evenly. When this is off, items keep the space they have in the menu bar.")
         }
     }
 
-    /// Reads and writes the two switches as one choice.
-    var presentation: Binding<HiddenItemsPresentation> {
-        Binding(
-            get: {
-                HiddenItemsPresentation(useThawBar: useThawBar, alwaysShowHiddenItems: alwaysShowHiddenItems)
-            },
-            set: { choice in
-                let switches = choice.switches
-                useThawBar = switches.useThawBar
-                alwaysShowHiddenItems = switches.alwaysShowHiddenItems
-            }
-        )
+    /// Turns the Thaw Bar on or off and leaves the always-show switch as it is.
+    var thawBarSwitch: Binding<Bool> {
+        $useThawBar
+    }
+
+    /// Keeps hidden items in the menu bar; the Thaw Bar overrides it while it is on.
+    var alwaysShowSwitch: Binding<Bool> {
+        $alwaysShowHiddenItems
+    }
+
+    /// The always-show switch has no effect while the Thaw Bar is on, so it is dimmed then.
+    var isAlwaysShowDisabled: Bool {
+        useThawBar
     }
 
     @ViewBuilder
-    private var presentationAnnotation: some View {
-        switch (presentation.wrappedValue, context) {
-        case (.onClick, .display):
-            Text("Hidden items appear in the menu bar when you reveal them on this display. The \(Constants.displayName) Bar is off.")
-        case (.onClick, .globalTemplate):
-            Text("Hidden items appear in the menu bar when you reveal them. The \(Constants.displayName) Bar is off.")
-        case (.thawBar, _):
-            Text("The \(Constants.displayName) Bar is on. Hidden items appear in it, below the menu bar, when you reveal them.")
-        case (.alwaysShown, .display):
-            Text("Hidden items stay in the menu bar on this display. The \(Constants.displayName) Bar is off.")
-        case (.alwaysShown, .globalTemplate):
-            Text("Hidden items stay in the menu bar. The \(Constants.displayName) Bar is off.")
+    private var thawBarAnnotation: some View {
+        switch context {
+        case .display:
+            Text("When on, hidden items appear in the \(Constants.displayName) Bar below the menu bar on this display.")
+        case .globalTemplate:
+            Text("When on, hidden items appear in the \(Constants.displayName) Bar below the menu bar on new displays.")
+        }
+    }
+
+    @ViewBuilder
+    private var alwaysShowAnnotation: some View {
+        switch (isAlwaysShowDisabled, context) {
+        case (true, _):
+            Text("Has no effect while the \(Constants.displayName) Bar is on, because hidden items appear in it instead.")
+        case (false, .display):
+            Text("Hidden items stay in the menu bar on this display instead of waiting for you to reveal them.")
+        case (false, .globalTemplate):
+            Text("Hidden items stay in the menu bar on new displays instead of waiting for you to reveal them.")
         }
     }
 
@@ -122,15 +165,25 @@ struct ThawBarConfigurationControls<ExtraControls: View>: View {
     private var locationAnnotation: some View {
         switch location {
         case .dynamic:
-            Text("Below the pointer when it is in the menu bar, otherwise below the \(Constants.displayName) icon.")
+            Text("If the pointer is on an empty part of the menu bar when the \(Constants.displayName) Bar opens, it opens under the pointer. Otherwise it opens under the \(Constants.displayName) icon, or at the right edge when the icon is hidden.")
         case .mousePointer:
-            Text("The \(Constants.displayName) Bar is centered below the mouse pointer.")
+            Text("Opens under the menu bar, centered on the pointer.")
         case .thawIcon:
-            Text("The \(Constants.displayName) Bar is centered below the \(Constants.displayName) icon.")
+            Text("Opens under the \(Constants.displayName) icon. When the icon is hidden, it opens at the right edge.")
         case .leftAligned:
-            Text("The \(Constants.displayName) Bar is aligned to the left edge of the display.")
+            Text("Opens under the menu bar at the left edge of the display.")
         case .rightAligned:
-            Text("The \(Constants.displayName) Bar is aligned to the right edge of the display.")
+            Text("Opens under the menu bar at the right edge of the display.")
+        }
+    }
+
+    @ViewBuilder
+    private func shortcutPlacementAnnotation(_ placement: ThawBarShortcutPlacement) -> some View {
+        switch placement {
+        case .location:
+            Text("Keyboard shortcuts, the Shortcuts app and Control Center open the \(Constants.displayName) Bar where Location says. This applies on every display.")
+        case .pointer:
+            Text("Keyboard shortcuts, the Shortcuts app and Control Center open the \(Constants.displayName) Bar centered on the pointer, wherever it is on the screen. This applies on every display.")
         }
     }
 
@@ -155,6 +208,10 @@ extension ThawBarConfigurationControls where ExtraControls == EmptyView {
         layout: Binding<ThawBarLayout>,
         gridColumns: Binding<Int>,
         itemScale: Binding<Double>,
+        itemSpacing: Binding<Double>,
+        trimsItemMargins: Binding<Bool>,
+        shortcutPlacement: Binding<ThawBarShortcutPlacement>? = nil,
+        useThawBarForAlwaysHidden: Bool = false,
         context: Context
     ) {
         self.init(
@@ -164,6 +221,10 @@ extension ThawBarConfigurationControls where ExtraControls == EmptyView {
             layout: layout,
             gridColumns: gridColumns,
             itemScale: itemScale,
+            itemSpacing: itemSpacing,
+            trimsItemMargins: trimsItemMargins,
+            shortcutPlacement: shortcutPlacement,
+            useThawBarForAlwaysHidden: useThawBarForAlwaysHidden,
             context: context
         ) {
             EmptyView()

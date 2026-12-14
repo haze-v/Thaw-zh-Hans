@@ -15,7 +15,7 @@ nonisolated extension SearchIndex {
     static let hotkeyEntries: [SearchEntry] = [
         SearchEntry(
             id: "hotkeys.toggleHiddenSection",
-            title: "Toggle the Hidden section",
+            title: "Show or hide hidden items",
             descriptionText: nil,
             pane: .hotkeys,
             section: "Visibility",
@@ -24,7 +24,7 @@ nonisolated extension SearchIndex {
         ),
         SearchEntry(
             id: "hotkeys.toggleAlwaysHiddenSection",
-            title: "Toggle the Always Hidden section",
+            title: "Show or hide Always Hidden items",
             descriptionText: nil,
             pane: .hotkeys,
             section: "Visibility",
@@ -90,7 +90,7 @@ nonisolated extension SearchIndex {
         ),
         SearchEntry(
             id: "hotkeys.toggleApplicationMenus",
-            title: "Toggle application menus",
+            title: "Hide or show app menus",
             descriptionText: nil,
             pane: .hotkeys,
             section: "Visibility",
@@ -99,11 +99,11 @@ nonisolated extension SearchIndex {
         ),
         SearchEntry(
             id: "hotkeys.toggleAutoRehide",
-            title: "Toggle automatic rehiding",
-            descriptionText: nil,
+            title: "Turn “Hide items again” on or off",
+            descriptionText: String(localized: "Switches Hide items again between Never and your last other choice."),
             pane: .hotkeys,
             section: "Visibility",
-            keywords: ["toggle", "auto rehide", "automatically rehide", "hotkey", "shortcut"],
+            keywords: ["toggle", "auto rehide", "automatically rehide", "hide items again", "rehide", "hotkey", "shortcut"],
             property: nil
         ),
         SearchEntry(
@@ -122,6 +122,15 @@ nonisolated extension SearchIndex {
             pane: .hotkeys,
             section: "Layout",
             keywords: ["layout", "show", "open", "settings", "hotkey", "shortcut"],
+            property: nil
+        ),
+        SearchEntry(
+            id: "hotkeys.toggleLayoutWindow",
+            title: "Show Layout in a window",
+            descriptionText: String(localized: "Opens the window that Pop Out Editor opens, or closes it when it is in front."),
+            pane: .hotkeys,
+            section: "Layout",
+            keywords: ["layout", "window", "pop out", "editor", "show", "open", "hotkey", "shortcut"],
             property: nil
         ),
     ]

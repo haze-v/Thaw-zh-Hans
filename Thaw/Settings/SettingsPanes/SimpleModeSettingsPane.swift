@@ -18,6 +18,9 @@ struct SimpleModeSettingsPane: View {
     let updatesManager: UpdatesManager
     @Bindable var settings: GeneralSettings
 
+    /// Stays once offered, so the button and its result survive the capture that fills the last picture.
+    @State private var offersHiddenCapture = false
+
     var body: some View {
         ThawForm {
             if !appState.permissions.accessibility.hasPermission {
@@ -32,13 +35,14 @@ struct SimpleModeSettingsPane: View {
             ThawSection {
                 LaunchAtLoginRow()
                 arrangementPicker
-                rehidePicker
+                RehideChoiceRow(settings: appState.settings.visibility)
                 alwaysHiddenToggle
                 previewToggle
                 hiddenSectionHotkeyRow
                 updatesToggle
             }
         }
+        .thawAnimation(ThawMotion.settle, value: settings.simpleModeShowsPreview)
     }
 
     // MARK: Preview
@@ -57,7 +61,7 @@ struct SimpleModeSettingsPane: View {
             }
         } else {
             ThawSection {
-                FoldedMenuBar(itemManager: itemManager)
+                LayoutDraftBars()
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
                 if !ScreenCapture.hasCachedScreenRecordingPermission {
@@ -68,16 +72,28 @@ struct SimpleModeSettingsPane: View {
                         actionTitle: "Grant Access",
                         action: { appState.permissions.screenRecording.performRequest() }
                     )
+                } else if offersHiddenCapture {
+                    hiddenCaptureRow
+                }
+            }
+            .onChange(of: appState.imageCache.hiddenItemsNeedPictures, initial: true) { _, needed in
+                if needed {
+                    offersHiddenCapture = true
                 }
             }
         }
+    }
+
+    /// Hidden items get their pictures only when asked, and Simple Mode has no Layout page to ask from.
+    private var hiddenCaptureRow: some View {
+        HiddenItemCaptureFooter(text: Text("Some hidden items show their app's icon until \(Constants.displayName) takes their picture."))
     }
 
     // MARK: How it works
 
     private var howItWorks: some View {
         Label {
-            Text("Hold ⌘ and drag icons to the left of the divider in your menu bar to hide them. Click \(Constants.displayName)'s icon to show them again.")
+            Text(SimpleModeHowItWorks.text(showsIcon: settings.showThawIcon, showsOnClick: appState.settings.visibility.showOnClick))
                 .fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: "hand.draw")
@@ -87,38 +103,16 @@ struct SimpleModeSettingsPane: View {
 
     // MARK: Settings
 
-    private var rehideChoice: SimpleRehideChoice {
-        SimpleRehideChoice(autoRehide: settings.autoRehide, strategy: settings.rehideStrategy, interval: settings.rehideInterval)
-    }
-
-    private var rehidePicker: some View {
-        ThawPicker("Hide items again", selection: Binding(
-            get: { rehideChoice },
-            set: { choice in
-                let saved = choice.settings(keepingInterval: settings.rehideInterval)
-                settings.autoRehide = saved.autoRehide
-                if let strategy = saved.strategy {
-                    settings.rehideStrategy = strategy
-                }
-                settings.rehideInterval = saved.interval
-            }
-        )) {
-            ForEach(SimpleRehideChoice.options(including: rehideChoice)) { choice in
-                Text(choice.title).tag(choice)
-            }
-        }
-    }
-
     /// The same choice as on Layout, so Simple Mode doesn't decide it for you.
     private var arrangementPicker: some View {
-        @Bindable var advanced = appState.settings.advanced
+        @Bindable var layout = appState.settings.layout
         return ThawPillPicker(
             "Item arrangement",
-            selection: $advanced.menuBarArrangementMode,
+            selection: $layout.menuBarArrangementMode,
             values: MenuBarArrangementMode.allCases,
             title: \.localized
         )
-        .annotation(advanced.menuBarArrangementMode.explanation)
+        .annotation(layout.menuBarArrangementMode.explanation)
     }
 
     private var previewToggle: some View {
@@ -127,9 +121,18 @@ struct SimpleModeSettingsPane: View {
     }
 
     private var alwaysHiddenToggle: some View {
-        @Bindable var advanced = appState.settings.advanced
-        return Toggle("Always Hidden section", isOn: $advanced.enableAlwaysHiddenSection)
-            .annotation("Adds a second divider. Icons left of it stay hidden until you double-click \(Constants.displayName)'s icon.")
+        @Bindable var layout = appState.settings.layout
+        return Toggle("Always Hidden", isOn: $layout.enableAlwaysHiddenSection)
+            .annotation(alwaysHiddenSummary)
+    }
+
+    /// Names the double-click only while it works, as How it works names the icon only while it shows.
+    private var alwaysHiddenSummary: LocalizedStringResource {
+        if settings.showThawIcon, appState.settings.visibility.showAlwaysHiddenOnIconDoubleClick {
+            "Adds a second divider. Icons left of it stay hidden until you double-click \(Constants.displayName)'s icon."
+        } else {
+            "Adds a second divider. Icons left of it stay hidden when you show hidden items."
+        }
     }
 
     /// Gated the way the Shortcuts pane gates it: no recorder for a section

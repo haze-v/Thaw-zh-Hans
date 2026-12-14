@@ -29,22 +29,14 @@ struct MenuBarAppearanceEditor: View {
     let location: Location
     let onDone: (() -> Void)?
 
-    /// Read shorthand only; bindings go through $appearanceManager.configuration.
-    private var configuration: MenuBarAppearanceConfigurationV2 {
-        appearanceManager.configuration
-    }
+    /// Read shorthand only; bindings go through $appearanceManager.editedConfiguration.
+    private var configuration: MenuBarAppearanceConfigurationV2 { appearanceManager.editedConfiguration }
 
-    private var hasShape: Bool {
-        configuration.shapeKind != .noShape
-    }
+    private var hasShape: Bool { configuration.shapeKind != .noShape }
 
-    private var isMenuBarHiddenBySystem: Bool {
-        appState.menuBarManager.isMenuBarHiddenBySystemUserDefaults
-    }
+    private var isMenuBarHiddenBySystem: Bool { appState.menuBarManager.isMenuBarHiddenBySystemUserDefaults }
 
-    private var hasCustomConfiguration: Bool {
-        configuration != .defaultConfiguration
-    }
+    private var hasCustomConfiguration: Bool { configuration != .defaultConfiguration }
 
     var body: some View {
         switch location {
@@ -58,7 +50,9 @@ struct MenuBarAppearanceEditor: View {
             }
         }
     }
+}
 
+extension MenuBarAppearanceEditor {
     @ViewBuilder
     private var editor: some View {
         if isMenuBarHiddenBySystem {
@@ -116,11 +110,12 @@ struct MenuBarAppearanceEditor: View {
 
             // Shape determines which fill controls are available.
             ThawSection {
-                ThawTabStrip(selection: $appearanceManager.configuration.shapeKind, tabs: MenuBarShapeKind.allCases)
+                ThawTabStrip(selection: $appearanceManager.editedConfiguration.shapeKind, tabs: MenuBarShapeKind.allCases)
+                    .settingsSearchAnchor("appearance.shape")
                     .frame(maxWidth: .infinity)
                     .accessibilityLabel("Shape")
             } content: {
-                MenuBarShapePicker(configuration: $appearanceManager.configuration)
+                MenuBarShapePicker(configuration: $appearanceManager.editedConfiguration)
                 insetToggle
             } footer: {
                 VStack(alignment: .leading, spacing: ThawSpacing.compact) {
@@ -139,11 +134,7 @@ struct MenuBarAppearanceEditor: View {
                     fillSection(footer: "Fills the whole menu bar. The shape is drawn on top.", kind: .background)
                 }
             } else {
-                fillSection(
-                    "Menu bar",
-                    footer: "Fills the whole menu bar.",
-                    kind: .background
-                )
+                fillSection("Menu bar", footer: "Fills the whole menu bar.", kind: .background)
             }
 
             if case .settings = location {
@@ -165,7 +156,7 @@ struct MenuBarAppearanceEditor: View {
         }
         .alert("Reset Appearance", isPresented: $isResetAlertPresented) {
             Button("Cancel", role: .cancel) { /* The alert dismisses itself; cancelling needs no other work. */ }
-            Button("Reset", role: .destructive) { appearanceManager.configuration = .defaultConfiguration }
+            Button("Reset", role: .destructive) { appearanceManager.editedConfiguration = .defaultConfiguration }
         } message: {
             Text("Your menu bar’s shape, colors and border go back to the defaults. This can’t be undone.")
         }
@@ -177,17 +168,19 @@ struct MenuBarAppearanceEditor: View {
             Text("Advanced")
         } content: {
             dynamicAppearanceToggle
+            BuiltInDisplayOnlyToggle(settings: appState.settings.appearance)
             if case .settings = location {
                 perSpaceControls
                 if hasCustomConfiguration {
                     Button("Reset Appearance…", role: .destructive) {
                         isResetAlertPresented = true
                     }
+                    .settingsSearchAnchor("appearance.reset")
                 }
             }
         } footer: {
             VStack(alignment: .leading, spacing: ThawSpacing.tight) {
-                if case .settings = location, appState.settings.advanced.enableSecondaryContextMenu {
+                if case .settings = location, appState.settings.general.enableSecondaryContextMenu {
                     Text("Right-click an empty part of the menu bar to edit the look without opening Settings.")
                 }
             }
@@ -214,20 +207,21 @@ struct MenuBarAppearanceEditor: View {
                 }
             }
         }
-        .annotation("Saves the look above for the Space you're on. Every other Space keeps the shared look.")
+        .annotation("A Space with its own look shows your edits only there. Every other Space keeps the shared look.")
     }
 
     /// Corners are global across displays, unlike the per-appearance and per-Space menu bar look.
     private var screenCornersSection: some View {
-        @Bindable var general = appState.settings.general
+        @Bindable var corners = appState.settings.appearance
         return ThawSection {
             Text("Screen corners")
         } content: {
-            Toggle("Round screen corners", isOn: $general.roundScreenCorners)
-            if general.roundScreenCorners {
+            Toggle("Round screen corners", isOn: $corners.roundScreenCorners)
+                .settingsSearchAnchor("appearance.roundScreenCorners")
+            if corners.roundScreenCorners {
                 LabeledContent("Radius") {
-                    ThawSlider(value: $general.screenCornerRadius, in: 4 ... 24, step: 1) {
-                        Text("\(Int(general.screenCornerRadius)) pt")
+                    ThawSlider(value: $corners.screenCornerRadius, in: 4 ... 24, step: 1) {
+                        Text("\(Int(corners.screenCornerRadius)) pt").monospacedDigit()
                     }
                 }
             }
@@ -237,14 +231,15 @@ struct MenuBarAppearanceEditor: View {
     }
 
     private var dynamicAppearanceToggle: some View {
-        Toggle("Separate looks for Light and Dark Mode", isOn: $appearanceManager.configuration.isDynamic)
+        Toggle("Separate looks for Light and Dark Mode", isOn: $appearanceManager.editedConfiguration.isDynamic)
+            .settingsSearchAnchor("appearance.isDynamic")
             .annotation("Choose which one you're editing at the top of this pane.")
     }
 
     private var appearanceModePicker: some View {
         ThawSection {
             LabeledContent("Editing") {
-                HStack(spacing: 8) {
+                HStack(spacing: ThawSpacing.base) {
                     ThawPillPicker(selection: $editingAppearance, options: [
                         ThawPillPicker.Option(.light, title: "Light", systemImage: "sun.max"),
                         ThawPillPicker.Option(.dark, title: "Dark", systemImage: "moon"),
@@ -255,8 +250,8 @@ struct MenuBarAppearanceEditor: View {
                         HoldToPreviewButton(previewedAppearance: editingAppearance)
                     }
 
-                    Button(editingAppearance == .light ? "Copy from Dark" : "Copy from Light") {
-                        copyFromOppositeAppearance()
+                    Button(action: copyFromOppositeAppearance) {
+                        Text(editingAppearance == .light ? "Copy from Dark" : "Copy from Light").hoverWashLabel()
                     }
                     .buttonStyle(.plain)
                     .fixedSize()
@@ -277,19 +272,19 @@ struct MenuBarAppearanceEditor: View {
                 }
             }
         return Binding(
-            get: { appearanceManager.configuration[keyPath: keyPath] },
-            set: { appearanceManager.configuration[keyPath: keyPath] = $0 }
+            get: { appearanceManager.editedConfiguration[keyPath: keyPath] },
+            set: { appearanceManager.editedConfiguration[keyPath: keyPath] = $0 }
         )
     }
 
     private func copyFromOppositeAppearance() {
         switch editingAppearance {
         case .light:
-            appearanceManager.configuration.lightModeConfiguration =
-                appearanceManager.configuration.darkModeConfiguration
+            appearanceManager.editedConfiguration.lightModeConfiguration =
+                appearanceManager.editedConfiguration.darkModeConfiguration
         case .dark:
-            appearanceManager.configuration.darkModeConfiguration =
-                appearanceManager.configuration.lightModeConfiguration
+            appearanceManager.editedConfiguration.darkModeConfiguration =
+                appearanceManager.editedConfiguration.lightModeConfiguration
         }
     }
 
@@ -339,7 +334,8 @@ struct MenuBarAppearanceEditor: View {
     @ViewBuilder
     private var insetToggle: some View {
         if hasShape {
-            Toggle("Inset on notched displays", isOn: $appearanceManager.configuration.isInset)
+            Toggle("Inset on notched displays", isOn: $appearanceManager.editedConfiguration.isInset)
+                .settingsSearchAnchor("appearance.isInset")
                 .annotation("Shrinks the shape slightly so it sits below the notch.")
         }
     }
@@ -351,7 +347,7 @@ private nonisolated enum AppearanceFillKind: ThawTab {
     case background
     case shapeFill
 
-    var title: LocalizedStringKey {
+    var title: LocalizedStringResource {
         switch self {
         case .shapeFill: "Inside the Shape"
         case .background: "Behind the Shape"
@@ -380,13 +376,13 @@ private struct FillSurfaceFields {
     typealias Configuration = MenuBarAppearancePartialConfiguration
 
     /// Accessibility label, hidden visually because the surrounding section already names the surface.
-    let colorLabel: LocalizedStringKey
+    let colorLabel: LocalizedStringResource
 
     let opacity: WritableKeyPath<Configuration, Double>
     let glassStyle: WritableKeyPath<Configuration, MenuBarGlassStyle>
     let glassIsColored: WritableKeyPath<Configuration, Bool>
     let usesAccentColor: WritableKeyPath<Configuration, Bool>
-    let glassFollowsSystem: WritableKeyPath<Configuration, Bool>
+    let glassIsTinted: WritableKeyPath<Configuration, Bool>
     let color: WritableKeyPath<Configuration, CGColor>
     let gradient: WritableKeyPath<Configuration, ThawGradient>
     let hasShadow: WritableKeyPath<Configuration, Bool>
@@ -395,15 +391,6 @@ private struct FillSurfaceFields {
     let borderWidth: WritableKeyPath<Configuration, Double>
     /// Only the shape's border has a style; the background's is a single rule.
     var borderStyle: WritableKeyPath<Configuration, MenuBarBorderStyle>?
-}
-
-/// Shared style cases keep editor visibility logic independent of the surface kind.
-private enum FillStyle {
-    case none
-    case solid
-    case gradient
-    case glass
-    case adaptive
 }
 
 /// Background and shape fill share controls backed by parallel configuration fields.
@@ -417,7 +404,7 @@ private struct UnlabeledAppearanceFillEditor: View {
             gradientAngleSlider
         }
         if style == .glass {
-            glassStylePicker
+            GlassFinishPicker(style: binding(fields.glassStyle), isTinted: binding(fields.glassIsTinted))
         }
         if showsGlassColor {
             glassTintControls
@@ -457,12 +444,14 @@ private struct UnlabeledAppearanceFillEditor: View {
                                 Text(kind.localized).tag(kind)
                             }
                         }
+                        .settingsSearchAnchor("appearance.background")
                     case .shapeFill:
                         ThawPicker("Shape fill", selection: $configuration.tintKind) {
                             ForEach(MenuBarTintKind.allCases) { kind in
                                 Text(kind.localized).tag(kind)
                             }
                         }
+                        .settingsSearchAnchor("appearance.shapeFill")
                     }
                 }
                 .labelsHidden()
@@ -501,48 +490,9 @@ private struct UnlabeledAppearanceFillEditor: View {
         }
     }
 
-    private var glassStylePicker: some View {
-        LabeledContent("Effect") {
-            ThawPicker("Glass Style", selection: glassChoice) {
-                Text("Match System").tag(GlassChoice.matchSystem)
-                ForEach(MenuBarGlassStyle.allCases, id: \.self) { style in
-                    Text(style.localized).tag(GlassChoice.style(style))
-                }
-            }
-            .labelsHidden()
-            .help("Match System follows Liquid Glass in System Settings \(Constants.menuArrow) Appearance: Regular while it's Tinted, Clear while it's Clear.")
-        }
-    }
-
-    /// Store system-following as a separate flag so builds without that choice can still read the style.
-    private enum GlassChoice: Hashable {
-        case matchSystem
-        case style(MenuBarGlassStyle)
-    }
-
-    private var glassChoice: Binding<GlassChoice> {
-        Binding(
-            get: {
-                configuration[keyPath: fields.glassFollowsSystem]
-                    ? .matchSystem
-                    : .style(configuration[keyPath: fields.glassStyle])
-            },
-            set: { choice in
-                switch choice {
-                case .matchSystem:
-                    configuration[keyPath: fields.glassFollowsSystem] = true
-                    configuration[keyPath: fields.glassStyle] = MenuBarAppearanceManager.systemGlassIsTinted ? .regular : .clear
-                case let .style(style):
-                    configuration[keyPath: fields.glassFollowsSystem] = false
-                    configuration[keyPath: fields.glassStyle] = style
-                }
-            }
-        )
-    }
-
     @ViewBuilder
     private var glassTintControls: some View {
-        Toggle("Tint the glass", isOn: binding(fields.glassIsColored))
+        Toggle("Add color", isOn: binding(fields.glassIsColored))
         if configuration[keyPath: fields.glassIsColored] {
             LabeledContent("Tint color") {
                 accentAwareColorPicker("Tint color")
@@ -551,10 +501,10 @@ private struct UnlabeledAppearanceFillEditor: View {
     }
 
     /// Hide the color well when following the accent, since System Settings supplies the color.
-    private func accentAwareColorPicker(_ label: LocalizedStringKey) -> some View {
+    private func accentAwareColorPicker(_ label: LocalizedStringResource) -> some View {
         HStack(spacing: ThawSpacing.base) {
             Toggle("Accent", isOn: binding(fields.usesAccentColor))
-                .toggleStyle(.thawCheckbox)
+                .toggleStyle(.checkbox)
                 .help("Follow the accent color set in System Settings \(Constants.menuArrow) Appearance")
             if !configuration[keyPath: fields.usesAccentColor] {
                 ColorPicker(label, selection: binding(fields.color), supportsOpacity: false)
@@ -601,7 +551,7 @@ private struct UnlabeledAppearanceFillEditor: View {
                 glassStyle: \.backgroundGlassStyle,
                 glassIsColored: \.backgroundGlassIsColored,
                 usesAccentColor: \.backgroundUsesAccentColor,
-                glassFollowsSystem: \.backgroundGlassFollowsSystem,
+                glassIsTinted: \.backgroundGlassIsTinted,
                 color: \.backgroundColor,
                 gradient: \.backgroundGradient,
                 hasShadow: \.backgroundHasShadow,
@@ -616,7 +566,7 @@ private struct UnlabeledAppearanceFillEditor: View {
                 glassStyle: \.tintGlassStyle,
                 glassIsColored: \.tintGlassIsColored,
                 usesAccentColor: \.tintUsesAccentColor,
-                glassFollowsSystem: \.tintGlassFollowsSystem,
+                glassIsTinted: \.tintGlassIsTinted,
                 color: \.tintColor,
                 gradient: \.tintGradient,
                 hasShadow: \.hasShadow,
@@ -660,7 +610,10 @@ private struct UnlabeledAppearanceFillEditor: View {
     }
 
     private var showsGlassColor: Bool {
-        style == .glass && configuration[keyPath: fields.glassStyle].usesTint
+        style == .glass && MenuBarGlassFinish(
+            style: configuration[keyPath: fields.glassStyle],
+            isTinted: configuration[keyPath: fields.glassIsTinted]
+        ).usesTint
     }
 
     private func binding<Value>(
@@ -688,15 +641,15 @@ private struct HoldToPreviewButton: View {
         .buttonStyle(
             PressReportingButtonStyle { isPressed in
                 let manager = appState.appearanceManager
-                manager.previewConfiguration = isPressed ? previewConfiguration(of: manager) : nil
+                manager.showPreview(isPressed ? previewConfiguration(of: manager) : nil)
             }
         )
     }
 
     private func previewConfiguration(of manager: MenuBarAppearanceManager) -> MenuBarAppearancePartialConfiguration {
         switch previewedAppearance {
-        case .light: manager.configuration.lightModeConfiguration
-        case .dark: manager.configuration.darkModeConfiguration
+        case .light: manager.editedConfiguration.lightModeConfiguration
+        case .dark: manager.editedConfiguration.darkModeConfiguration
         }
     }
 }
@@ -707,8 +660,8 @@ private struct PressReportingButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, 10)
-            .padding(.vertical, 3)
+            .padding(.horizontal, ThawSpacing.row)
+            .padding(.vertical, ThawSpacing.capsuleInset)
             .thawGlass(.control, in: Capsule(style: .continuous))
             .opacity(configuration.isPressed ? 0.7 : 1.0)
             .onChange(of: configuration.isPressed) { _, isPressed in
@@ -751,7 +704,7 @@ struct ThawBarAppearanceEditor: View {
                 .annotation("Off, the \(Constants.displayName) Bar uses the menu bar's look from the Appearance pane.")
 
             if configuration.thawBarAppearance.overridesMenuBar {
-                Toggle("Rounded corners", isOn: $configuration.thawBarAppearance.hasRoundedShape)
+                CornersSlider(roundness: $configuration.thawBarAppearance.cornerRoundness)
             }
         }
         if configuration.thawBarAppearance.overridesMenuBar {

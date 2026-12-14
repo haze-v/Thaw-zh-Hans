@@ -19,7 +19,7 @@ struct ThawIconPicker: View {
     @State private var presentedError: LocalizedErrorWrapper?
 
     var body: some View {
-        let labelKey: LocalizedStringKey = "\(Constants.displayName) icon"
+        let labelKey: LocalizedStringResource = "\(Constants.displayName) icon"
 
         ThawMenu(labelKey) {
             ForEach(ControlItemImageSet.userSelectableThawIcons) { imageSet in
@@ -64,6 +64,7 @@ struct ThawIconPicker: View {
 
         if case .custom = settings.thawIcon.name {
             Toggle("Custom icon uses dynamic appearance", isOn: $settings.customThawIconIsTemplate)
+                .settingsSearchAnchor("general.customThawIconIsTemplate")
                 .annotation {
                     Text(
                         """
@@ -101,3 +102,11 @@ struct ThawIconPicker: View {
         }
     }
 }
+
+#if DEBUG
+    #Preview("Thaw icon") {
+        GeneralSettingsPreview { appState in
+            ThawIconPicker(settings: appState.settings.general)
+        }
+    }
+#endif

@@ -79,11 +79,7 @@ struct PermittedPositionStoreTests {
     }
 
     private func item(_ name: String) -> MenuBarItem {
-        MenuBarItem(
-            tag: MenuBarItemTag(namespace: .string("com.example.\(name)"), title: name, instanceIndex: 0),
-            windowID: 1, ownerPID: 100, sourcePID: 200,
-            bounds: CGRect(x: 100, y: 3, width: 24, height: 24), title: name, isOnScreen: true
-        )
+        ItemsFixture.item(name, y: 3)
     }
 
     private func permit() -> StoreWritePermit { .unsequenced("permitted store test") }
@@ -168,5 +164,23 @@ struct PermittedPositionStoreTests {
         _ = store.applyOrder(desiredOrder: [], liveItems: [], experimentalSystemItemHiding: false, permit: permit())
 
         #expect(StoreWriteAudit.unsequenced[key] == before + 3)
+    }
+
+    @Test("A move the store refuses is not counted as a write")
+    func refusedMoveIsNotCounted() {
+        let store = PermittedPositionStore(wrapping: Spy())
+        let permit = StoreWritePermit.unsequenced("permitted store move test")
+        let key = "unsequenced(permitted store move test)"
+        let before = StoreWriteAudit.unsequenced[key, default: 0]
+        let a = item("A"), b = item("B")
+
+        // The spy reports a write from the plain move and none from the rewriting one.
+        store.move(item: a, to: .leftOfItem(b), liveItems: [a, b], experimentalSystemItemHiding: false, permit: permit)
+        store.move(
+            item: a, to: .leftOfItem(b), liveItems: [a, b], experimentalSystemItemHiding: false,
+            mayRewriteAroundUnplaceableItems: true, permit: permit
+        )
+
+        #expect(StoreWriteAudit.unsequenced[key] == before + 1)
     }
 }

@@ -52,16 +52,14 @@ extension MenuBarItemManager {
     /// Indivisible groups resolved against the budgeted items so member IDs match desiredFiltered.
     static func groupPolicySet(
         for items: [MenuBarItem],
-        appState: AppState?
+        groupSet: MenuBarItemGroupSet
     ) -> MenuBarItemGroupPolicy.GroupSet {
-        guard let appState,
-              !items.isEmpty
-        else {
+        guard !items.isEmpty else {
             return .empty
         }
         let resolved = MenuBarItemGroupResolver.resolve(
             tags: items.map(\.tag),
-            groupSet: appState.itemGroupManager.groupSet
+            groupSet: groupSet
         )
         return MenuBarItemGroupPolicy.GroupSet(
             groups: resolved.map { group in
@@ -104,8 +102,7 @@ extension MenuBarItemManager {
         aftermath: RepairTurn.Aftermath? = nil,
         permit: borrowing StoreWritePermit
     ) async -> Bool {
-        guard let appState else { return false }
-        let controller = appState.menuBarManager.sectionController
+        guard isStarted, let controller = sectionController else { return false }
 
         guard configuration.enableMenuBarItemOverflow else {
             lastOverflowRebalance = nil
@@ -126,10 +123,10 @@ extension MenuBarItemManager {
         } else if !itemCache.managedItems.isEmpty {
             itemCache.managedItems.filter { !$0.isSystemClone && !$0.isNativeOverflowControl }
         } else {
-            await (MenuBarItem.getMenuBarItems(option: .activeSpace))
+            await (MenuBarItem.getMenuBarItems())
                 .filter { !$0.isSystemClone && !$0.isNativeOverflowControl }
         }
-        guard let screen = NSScreen.screenWithActiveMenuBar ?? NSScreen.main else {
+        guard let screen = NSScreen.activeMenuBarScreenOrMain else {
             return false
         }
 
@@ -248,7 +245,7 @@ extension MenuBarItemManager {
         var collapsedWidthCount = 0
         for item in visibleLive {
             let measured = item.bounds.width
-            if measured < MenuBarItemImageCache.minimumTrustedGlyphWidth {
+            if MenuBarItemImageCache.isCollapsedWidth(measured) {
                 collapsedWidthCount += 1
             }
             uidWidths[item.uniqueIdentifier] = OverflowDeficits.budgetWidth(forMeasuredWidth: measured)
@@ -312,7 +309,7 @@ extension MenuBarItemManager {
         let overflowIdentifiers = controller.overflowHiddenIdentifiers
         let concealedIdentifiers = controller.effectivelyConcealedIdentifiers
         let isBarSettled = controller.revealedSection == nil
-            && !appState.menuBarManager.isRevealHideTransitionActive
+            && !barSettling.isRevealTransitionActive
         let parkedWidths = !isBarSettled ? [] : visibleLive
             .filter { [screens = BarAxis.liveDisplayBounds()] item in
                 NotShownOnBar.isLeftOffTheBar(item, among: visibleLive, screens: screens)
@@ -324,8 +321,7 @@ extension MenuBarItemManager {
             parkedWidths: parkedWidths,
             isNativeOverflowActive: isNativeOverflowActive,
             modeledHeadroom: effectiveAvailableWidth - trailingLaneItemWidth,
-            visibleUIDs: Set(visibleLive.map(\.uniqueIdentifier)),
-            overflowUIDs: overflowIdentifiers
+            display: .init(id: screen.displayID, width: capacity.displayBounds.width)
         )
         overflowDeficitsByDisplay[screen.displayID] = overflowDeficits
         if parkedDeficit.changed {
@@ -349,7 +345,7 @@ extension MenuBarItemManager {
             sectionMap: sectionMap,
             uidWidths: uidWidths,
             availableWidth: effectiveAvailableWidth,
-            groups: Self.groupPolicySet(for: visibleLive, appState: appState)
+            groups: Self.groupPolicySet(for: visibleLive, groupSet: host.groupSet())
         )
         Self.logOverflowDiagnostics(overflowResult)
 
@@ -388,14 +384,12 @@ extension MenuBarItemManager {
     /// Writes membership and order through RuntimeSectionController rather than legacy bulk moves.
     /// - Returns: false if the controller is unavailable and nothing was written, not a successful apply.
     private func applyProfileLayoutToController(
-        appState: AppState,
         itemSectionMap: [String: String],
         itemOrder: [String: [String]],
         source: ApplySource,
         permit: borrowing StoreWritePermit
     ) async -> Bool {
-        let controller = appState.menuBarManager.sectionController
-        guard controller.isOperational else {
+        guard let controller = sectionController, controller.isOperational else {
             MenuBarItemManager.diagLog.error("applyProfileLayout (macOS 27): missing RuntimeSectionController")
             return false
         }
@@ -408,6 +402,7 @@ extension MenuBarItemManager {
                 itemOrder: itemOrder,
                 to: controller
             )
+            profileOrderHold = ProfileOrderHold(startedAt: .now)
             // Visible items have live AX elements, but only profiles reconcile synthetically; assignment mirroring owns membership.
             await applySectionItemOrder(
                 sections: [.visible],
@@ -417,7 +412,7 @@ extension MenuBarItemManager {
             )
         }
 
-        let items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
+        let items = await MenuBarItem.getMenuBarItems()
         // Assignment backends bypass legacy overflow; rebalance here to populate Hidden and Thaw Bar.
         _ = await rebalanceOverflowIfNeeded(items: items, reason: .profileApply, permit: permit)
 
@@ -434,12 +429,25 @@ extension MenuBarItemManager {
     /// Reassigns movable, hideable items except Thaw's control; protected system items require experimental hiding.
     /// - Returns: Always 0, since there are no physical moves; an unavailable engine throws LayoutResetError.engineNotRunning.
     private func resetAssignments(to target: MenuBarSection.Name = .hidden) async throws -> Int {
-        isResettingLayout = true
-        defer { isResettingLayout = false }
-
         guard let appState else { throw LayoutResetError.missingAppState }
-        let controller = appState.menuBarManager.sectionController
-        guard controller.isOperational else {
+        try await whileResettingLayout { try await sweepAssignments(to: target) }
+        await MainActor.run { appState.imageCache.performCacheCleanup() }
+        if itemCache.displayID == nil {
+            try? await Task.sleep(for: .milliseconds(350))
+        }
+        await appState.imageCache.recaptureNow(sections: MenuBarSection.Name.allCases)
+        return 0
+    }
+
+    /// Holds `isResettingLayout` for `body` only, then voids captures admitted before it ended, so only the recapture publishes.
+    func whileResettingLayout<T>(_ body: () async throws -> T) async rethrows -> T {
+        isResettingLayout = true
+        defer { isResettingLayout = false; layoutPublication.invalidate() }
+        return try await body()
+    }
+
+    private func sweepAssignments(to target: MenuBarSection.Name) async throws {
+        guard let controller = sectionController, controller.isOperational else {
             MenuBarItemManager.diagLog.warning("macOS 27 reset: no RuntimeSectionController; nothing to do")
             throw LayoutResetError.engineNotRunning
         }
@@ -489,18 +497,6 @@ extension MenuBarItemManager {
             controller.refresh(forceRestrictionPulse: true)
             await cacheItemsRegardless(skipRecentMoveCheck: true)
         }
-
-        await MainActor.run {
-            appState.imageCache.performCacheCleanup()
-        }
-        if itemCache.displayID != nil {
-            await appState.imageCache.recaptureNow(sections: MenuBarSection.Name.allCases)
-        } else {
-            try? await Task.sleep(for: .milliseconds(350))
-            await appState.imageCache.recaptureNow(sections: MenuBarSection.Name.allCases)
-        }
-
-        return 0
     }
 
     /// Resets layout data and moves movable, hideable items except Thaw's icon to Hidden.
@@ -529,12 +525,16 @@ extension MenuBarItemManager {
     /// Clears assignments to return hideable items to Visible through RuntimeSectionController.
     /// - Returns: Always 0, since there are no physical moves; an unavailable engine throws LayoutResetError.engineNotRunning.
     private func clearAssignmentsToVisible() async throws -> Int {
-        isResettingLayout = true
-        defer { isResettingLayout = false }
-
         guard let appState else { throw LayoutResetError.missingAppState }
-        let controller = appState.menuBarManager.sectionController
-        guard controller.isOperational else {
+        try await whileResettingLayout { try await clearAllAssignments() }
+
+        await MainActor.run { appState.imageCache.clearAll(); appState.imageCache.performCacheCleanup() }
+        await appState.imageCache.recaptureNow(sections: MenuBarSection.Name.allCases)
+        return 0
+    }
+
+    private func clearAllAssignments() async throws {
+        guard let controller = sectionController, controller.isOperational else {
             MenuBarItemManager.diagLog.warning("macOS 27 reset-to-visible: no RuntimeSectionController; nothing to do")
             throw LayoutResetError.engineNotRunning
         }
@@ -547,14 +547,6 @@ extension MenuBarItemManager {
         MenuBarItemManager.diagLog.info("macOS 27 reset-to-visible: cleared all section assignments")
 
         await cacheItemsRegardless(skipRecentMoveCheck: true)
-
-        await MainActor.run {
-            appState.imageCache.clearAll()
-            appState.imageCache.performCacheCleanup()
-        }
-        await appState.imageCache.recaptureNow(sections: MenuBarSection.Name.allCases)
-
-        return 0
     }
 
     /// Moves every movable, hideable item to the always-hidden section.
@@ -571,39 +563,6 @@ extension MenuBarItemManager {
     func resetLayoutToVisible() async throws -> Int {
         MenuBarItemManager.diagLog.info("Resetting menu bar layout to visible")
         return try await executeReset(for: .allVisible)
-    }
-
-    /// Cancels preflight settling after a no-op spacing apply so restores are not needlessly suppressed.
-    /// Refuses expected-set settling: concurrent no-op applies must not release a relaunch wait into a partial cache.
-    func cancelSettlingPeriod(reason: String) {
-        guard isInStartupSettling || startupSettlingTask != nil else { return }
-        if !settlingExpectedBundleIDs.isEmpty {
-            MenuBarItemManager.diagLog.debug(
-                "\(reason): settling cancel ignored; \(settlingExpectedBundleIDs.count) expected bundle ID(s) still pending"
-            )
-            return
-        }
-        // A boot-time no-op applyOffset must not cancel cold settling while apps are still reattaching.
-        // A partial cache would falsely report that all items are in place.
-        if settlingKind == .cold {
-            MenuBarItemManager.diagLog.debug(
-                "\(reason): settling cancel ignored; performSetup settling in flight"
-            )
-            return
-        }
-        // The preflight joined a display or launch settling; that one owns its end.
-        if settlingKind == .event {
-            MenuBarItemManager.diagLog.debug(
-                "\(reason): settling cancel ignored; display or launch settling in flight"
-            )
-            return
-        }
-        startupSettlingTask?.cancel()
-        startupSettlingTask = nil
-        isInStartupSettling = false
-        settlingDeadline = nil
-        settlingKind = nil
-        MenuBarItemManager.diagLog.debug("\(reason): settling period cancelled")
     }
 
     func clearActiveProfileLayout() {
@@ -712,19 +671,18 @@ extension MenuBarItemManager {
 
         // cacheItemsRegardless skips restore during settling, which would silently shadow these moves.
         // performSetup re-entry can replace the settling task, so the wait follows the replacement.
-        if isInStartupSettling {
+        if barSettling.isSettling {
             MenuBarItemManager.diagLog.debug("applyProfileLayout: waiting for startup settling to end")
         }
-        await SettlingWait.follow(isSettling: { isInStartupSettling }, currentTask: { startupSettlingTask })
+        await barSettling.settled()
 
         // A newer apply may cancel us during settling; do not arm the superseded profile's state.
         if Task.isCancelled {
             return true
         }
 
-        // Taken before any state is armed, so a profile superseded while it
-        // queued leaves nothing behind. Held for the whole apply: repairs must
-        // not write between its assignment and its order.
+        // Taken before any state is armed, so a superseded profile leaves nothing
+        // behind, and held so repairs write neither mid-assignment nor mid-order.
         repairs.request(.profileLayoutApply, cause: .profileApplied)
         guard let hold = await repairs.enter(.profileLayoutApply, priority: .user) else {
             return true
@@ -742,9 +700,8 @@ extension MenuBarItemManager {
             itemSectionMap: itemSectionMap,
             itemOrder: itemOrder
         )
-        // Every way out clears the gate. The early returns below used to leave
-        // it set, which kept saved-layout apply, normalization and the order
-        // mirror switched off until another profile applied.
+        // Every way out clears the gate. The early returns used to leave it set,
+        // keeping saved-layout apply, normalization and the order mirror off.
         defer { clearProfileState(source: source) }
 
         // Both apply sources must prevent the cache from saving intermediate positions.
@@ -759,6 +716,8 @@ extension MenuBarItemManager {
             MenuBarItemManager.diagLog.error("applyProfileLayout: missing appState")
             return false
         }
+        // Edits recorded before the switch could write the old layout back.
+        appState.layoutUndo.removeAllActions()
         guard !itemOrder.isEmpty else {
             MenuBarItemManager.diagLog.debug("applyProfileLayout: no item order, skipping")
             return true
@@ -766,7 +725,6 @@ extension MenuBarItemManager {
 
         // MenuBarAgent hosts every item, so membership uses RuntimeSectionController assignments, not window moves.
         return await applyProfileLayoutToController(
-            appState: appState,
             itemSectionMap: itemSectionMap,
             itemOrder: itemOrder,
             source: source,
@@ -776,13 +734,7 @@ extension MenuBarItemManager {
 
     /// Restores saved order without profile-specific state; on assignment backends only the Visible control is restored.
     /// Returns true when dispatched, with its own follow-up cache cycle (end the caller's cycle); false if guarded out.
-    func applySavedLayout(
-        items: [MenuBarItem],
-        previousWindowIDs _: [CGWindowID],
-        controlItems _: ControlItemPair,
-        previousDisplayID _: CGDirectDisplayID? = nil,
-        currentDisplayID _: CGDirectDisplayID? = nil
-    ) async -> Bool {
+    func applySavedLayout(items: [MenuBarItem]) async -> Bool {
         guard !isNotificationCenterLayoutSuspended else {
             MenuBarItemManager.diagLog.debug("applySavedLayout: deferred during Notification Center assertion suspension")
             return false
@@ -825,14 +777,12 @@ extension MenuBarItemManager {
             scheduleDeferredLayoutReconcile(after: .seconds(1), reason: "user drag in progress")
             return false
         }
-        if let lastRestrictionChange = lastRestrictionChangeTimestamp,
-           lastRestrictionChange.duration(to: .now) < Self.restrictionChangeLayoutSettleWindow
-        {
+        if barSettling.hold(for: .layoutReorder) != nil {
             MenuBarItemManager.diagLog.debug(
                 "applySavedLayout: skipping, within restriction-reflow settle window"
             )
             scheduleDeferredLayoutReconcile(
-                after: Self.restrictionChangeLayoutSettleWindow,
+                after: BarSettling.restrictionReflowWindow,
                 reason: "restriction-reflow settle"
             )
             return false
@@ -890,7 +840,7 @@ extension MenuBarItemManager {
             let fulfilled = try await move(
                 item: plannedMove.item,
                 to: plannedMove.destination,
-                options: ItemMoveOptions(skipInputPause: true, allowParkedOffMenuBarSource: true)
+                options: ItemMoveOptions(allowParkedOffMenuBarSource: true)
             )
             guard fulfilled else {
                 // MenuBarAgent can store a position without resorting; the control has no synthetic-drag fallback.
@@ -904,7 +854,7 @@ extension MenuBarItemManager {
                     let retried = try await move(
                         item: plannedMove.item,
                         to: plannedMove.destination,
-                        options: ItemMoveOptions(skipInputPause: true, allowParkedOffMenuBarSource: true)
+                        options: ItemMoveOptions(allowParkedOffMenuBarSource: true)
                     )
                     guard retried else {
                         recordVisibleControlHostState(reason: "restore-unfulfilled")
@@ -941,11 +891,5 @@ extension MenuBarItemManager {
             )
             return false
         }
-    }
-
-    /// Stable termination call site; MenuBarAgent compositing leaves no blocked off-screen items to restore.
-    @MainActor
-    func restoreBlockedItemsToVisible() async -> Int {
-        0
     }
 }

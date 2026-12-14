@@ -5,7 +5,8 @@
 //  Copyright (Thaw) © 2026 Toni Förster
 //  Licensed under the GNU GPLv3
 
-import Foundation
+import AppKit
+import Combine
 import MenuBarModel
 import ThawAXCore
 
@@ -72,43 +73,107 @@ enum MenuBarAppearanceItems {
     final class Memo {
         static let shared = Memo()
         fileprivate var last: (bar: [MenuBarAgentWindow.Entry], owners: Set<pid_t>, items: [MenuBarItem])?
+
+        /// Drops the last read, so the next one asks the owners again.
+        func forget() {
+            last = nil
+        }
+    }
+
+    private static let diagLog = DiagLog(category: "MenuBarAppearanceItems")
+
+    /// Forgets the last read and calls refresh after a wake or unlock, since a read kept from before
+    /// can hold frames off the bar.
+    static func rereadOnWake(
+        center: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        memo: Memo = .shared,
+        refresh: @escaping @MainActor () -> Void
+    ) -> AnyCancellable {
+        wakePublisher(center: center).sink { _ in
+            MainActor.assumeIsolated {
+                memo.forget()
+                refresh()
+            }
+        }
+    }
+
+    /// Fires when the screens wake or the session becomes active again, on the main run loop.
+    static func wakePublisher(
+        center: NotificationCenter = NSWorkspace.shared.notificationCenter
+    ) -> AnyPublisher<Void, Never> {
+        center.publisher(for: NSWorkspace.screensDidWakeNotification)
+            .merge(with: center.publisher(for: NSWorkspace.sessionDidBecomeActiveNotification))
+            .map { _ in /* Only the event matters, not its notification. */ }
+            .receive(on: RunLoop.main)
+            .eraseToAnyPublisher()
+    }
+
+    /// Whether every owner the bar draws and the read asked has an item on a bar. A read taken
+    /// while the screen sleeps can put every frame off the bar.
+    /// An empty bar can't vouch for any read.
+    nonisolated static func matchesDrawnBar(
+        _ items: [MenuBarItem],
+        bar: [MenuBarAgentWindow.Entry],
+        asked owners: Set<pid_t>,
+        displayBounds: [CGRect]
+    ) -> Bool {
+        guard !bar.isEmpty else { return false }
+        let onBar = items.filter { MenuBarItemGeometry.barScreen(holding: $0.bounds, among: displayBounds) != nil }
+        return Set(bar.map(\.ownerPID)).intersection(owners).allSatisfy { owner in
+            onBar.contains { $0.ownerPID == owner || $0.sourcePID == owner }
+        }
+    }
+
+    /// What the app already knows about the bar's items before a read.
+    struct PriorItems {
+        let knownItems: [MenuBarItem]
+        let onScreenSnapshot: OnScreenItemSnapshot?
+        let minimumReadTime: ContinuousClock.Instant?
     }
 
     /// - Parameters:
+    ///   - prior: The managed items, the recent on-screen snapshot, and the earliest read time it may answer for.
     ///   - drawnBar: The bar as MenuBarAgent draws it now, or nil when that cannot be told. One read
     ///     of one process, where asking the owners is one read per app.
     ///   - memo: Where the last owner read is kept. With a bar that has not moved since, and the same
     ///     owners to ask, that read is still true and the owners are not asked again.
     static func read(
-        knownItems: [MenuBarItem],
-        onScreenSnapshot: OnScreenItemSnapshot?,
-        notBefore minimumReadTime: ContinuousClock.Instant?,
+        prior: PriorItems,
         drawnBar: () async -> [MenuBarAgentWindow.Entry]? = { nil },
         memo: Memo? = nil,
+        displayBounds: [CGRect] = NSScreen.allDisplayBoundsCG,
         readOwners: (Set<pid_t>) async -> [MenuBarItem]?,
         discover: () async -> [MenuBarItem]
     ) async -> Snapshot? {
         let readAt = ContinuousClock.now
-        let recentItems = onScreenSnapshot?.items ?? []
+        let recentItems = prior.onScreenSnapshot?.items ?? []
         let recentOwners = Set(recentItems.map { $0.sourcePID ?? $0.ownerPID })
-        let owners = recentOwners.union(knownItems.map { $0.sourcePID ?? $0.ownerPID })
+        let owners = recentOwners.union(prior.knownItems.map { $0.sourcePID ?? $0.ownerPID })
         // Read before the owners are asked: a bar that moves in between leaves the memo describing
         // the older bar, so the next read sees a difference and asks again.
         let bar = await drawnBar()
         // Recent truncated or concealed snapshots can omit owners whose icons are about to appear.
         if owners.isSubset(of: recentOwners),
-           let recentAt = onScreenSnapshot?.timestamp,
+           let recentAt = prior.onScreenSnapshot?.timestamp,
            recentAt.duration(to: readAt) < .milliseconds(200),
-           minimumReadTime.map({ recentAt >= $0 }) ?? true
+           prior.minimumReadTime.map({ recentAt >= $0 }) ?? true
         {
             return Snapshot(items: recentItems, readAt: recentAt, drawnBar: bar)
         }
         if !owners.isEmpty {
-            if let bar, let last = memo?.last, last.bar == bar, last.owners == owners {
+            if let bar, let last = memo?.last, last.bar == bar, last.owners == owners,
+               matchesDrawnBar(last.items, bar: bar, asked: owners, displayBounds: displayBounds)
+            {
                 return Snapshot(items: last.items, readAt: readAt, drawnBar: bar)
             }
             guard let fresh = await readOwners(owners) else { return nil }
-            memo?.last = bar.map { ($0, owners, fresh) }
+            memo?.last = bar.flatMap { bar in
+                if matchesDrawnBar(fresh, bar: bar, asked: owners, displayBounds: displayBounds) {
+                    return (bar, owners, fresh)
+                }
+                diagLog.debug("appearance items: read has drawn owners off the bar; not keeping it")
+                return nil
+            }
             return Snapshot(items: fresh, readAt: readAt, drawnBar: bar)
         }
         return await Snapshot(items: discover(), readAt: readAt, drawnBar: bar)

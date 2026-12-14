@@ -14,49 +14,45 @@ enum SettingsNavigationIdentifier: String, @MainActor NavigationIdentifier {
     case visibility = "Visibility"
     case thawBar = "Thaw Bar"
     case displays = "Displays"
-    case spaces = "Spaces"
     case menuBarAppearance = "Menu Bar Appearance"
     case hotkeys = "Hotkeys"
     case profiles = "Profiles"
-    case advanced = "Advanced"
-    case automation = "Automation"
     case triggers = "Triggers"
     case scripts = "Scripts"
     case widgets = "Widgets"
-    case theLab = "The Lab"
     case tools = "Tools"
+    case modules = "Modules"
     case privacy = "Privacy"
     case about = "About"
 
-    /// Where a pane opens. Spaces moved into Displays and Triggers into Automation, so links
-    /// and saved panes that name them land there.
-    var destination: SettingsNavigationIdentifier {
-        switch self {
-        case .spaces: .displays
-        case .triggers: .automation
-        default: self
+    /// Reads a pane name from storage, a link or the settings process. The
+    /// retired pages open where their settings went.
+    init?(storedValue: String) {
+        switch storedValue {
+        case "Spaces": self = .displays
+        case "Automation": self = .triggers
+        case "The Lab": self = .general
+        case "Advanced": self = .menuBarLayout
+        default: self.init(rawValue: storedValue)
         }
     }
 
-    var localized: LocalizedStringKey {
+    var localized: LocalizedStringResource {
         switch self {
         case .general: "General"
         case .menuBarLayout: "Layout"
         case .visibility: "Visibility"
         case .thawBar: "\(Constants.displayName) Bar"
-        case .displays: "Displays & Spaces"
-        case .spaces: "Spaces"
+        case .displays: "Displays"
         case .menuBarAppearance: "Appearance"
         case .hotkeys: "Shortcuts"
         case .profiles: "Profiles"
-        case .advanced: "Advanced"
         // Raw value stays "Automation" for thaw:// compatibility.
-        case .automation: "Automation"
         case .triggers: "Triggers"
         case .scripts: "Scripts"
-        case .widgets: "Custom Status Icon"
-        case .theLab: "Experiments"
+        case .widgets: "Widgets"
         case .tools: "Troubleshooting"
+        case .modules: "Modules"
         case .privacy: "Privacy"
         case .about: "About"
         }
@@ -64,24 +60,21 @@ enum SettingsNavigationIdentifier: String, @MainActor NavigationIdentifier {
 
     /// One line under the pane's title in the toolbar saying what the pane
     /// is for, so the pane needs no description of its own.
-    var subtitle: LocalizedStringKey {
+    var subtitle: LocalizedStringResource {
         switch self {
         case .general: "Startup, language and icon"
-        case .menuBarLayout: "Shown, hidden and always hidden"
+        case .menuBarLayout: "Visible, Hidden and Always Hidden"
         case .visibility: "How hidden items appear"
         case .thawBar: "Hidden items below the menu bar"
-        case .displays: "Settings for each display and Space"
-        case .spaces: "Layouts for each space"
+        case .displays: "Each display and Space"
         case .menuBarAppearance: "Colour, shape and borders"
         case .hotkeys: "Keyboard shortcuts"
         case .profiles: "Saved layouts to switch between"
-        case .advanced: "Advanced options"
-        case .automation: "Triggers, other apps and scripts"
-        case .triggers: "Show items while an app runs"
-        case .scripts: "Scripts"
-        case .widgets: "A custom icon in the menu bar"
-        case .theLab: "Features still in testing"
+        case .triggers: "Show items when an app runs or an icon changes"
+        case .scripts: "Run scripts before and after a profile switches"
+        case .widgets: "The widget icon"
         case .tools: "Logs, backups and resets"
+        case .modules: "Optional parts that run on their own"
         case .privacy: "Permissions and access"
         case .about: "Version, updates and credits"
         }
@@ -94,17 +87,14 @@ enum SettingsNavigationIdentifier: String, @MainActor NavigationIdentifier {
         case .visibility: .systemSymbol("eye")
         case .thawBar: .systemSymbol("rectangle.stack")
         case .displays: .systemSymbol("display")
-        case .spaces: .systemSymbol("square.on.square.dashed")
         case .menuBarAppearance: .systemSymbol("swatchpalette")
         case .hotkeys: .systemSymbol("keyboard")
         case .profiles: .systemSymbol("person.crop.rectangle.stack")
-        case .advanced: .systemSymbol("gearshape.2")
-        case .automation: .systemSymbol("app.badge.checkmark")
         case .triggers: .systemSymbol("app.connected.to.app.below.fill")
         case .scripts: .systemSymbol("curlybraces")
         case .widgets: .systemSymbol("square.grid.2x2")
-        case .theLab: .systemSymbol("flask")
         case .tools: .systemSymbol("wrench.and.screwdriver")
+        case .modules: .systemSymbol("puzzlepiece.extension")
         case .privacy: .systemSymbol("hand.raised")
         case .about: .systemSymbol("cube")
         }
@@ -116,10 +106,10 @@ extension SettingsNavigationIdentifier {
     /// SettingsSidebarPanes), gray for housekeeping panes.
     var tileColor: Color {
         switch self {
-        case .menuBarLayout, .visibility, .thawBar, .menuBarAppearance, .displays, .spaces: .blue
+        case .menuBarLayout, .visibility, .thawBar, .menuBarAppearance, .displays: .blue
         case .general, .hotkeys, .profiles, .privacy: .teal
-        case .automation, .triggers, .scripts, .widgets: .indigo
-        case .theLab, .advanced, .tools, .about: .gray
+        case .triggers, .scripts, .widgets, .modules: .indigo
+        case .tools, .about: .gray
         }
     }
 }

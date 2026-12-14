@@ -5,6 +5,7 @@
 //  Copyright (Thaw) © 2026 Toni Förster
 //  Licensed under the GNU GPLv3
 
+import AsyncAlgorithms
 import Cocoa
 import Combine
 import MenuBarModel
@@ -42,20 +43,18 @@ final class MenuBarItemGlyphSlot {
 @Observable
 final class MenuBarItemImageCache: @unchecked Sendable {
     static nonisolated let diagLog = DiagLog(category: "MenuBarItemImageCache")
-    /// Seam over WindowServer reads; tests substitute a fake.
-    let windowServer: any WindowServerReading
     nonisolated let screenIsLocked: @Sendable () -> Bool
     /// Whether a capture asked for now would run; false while no Thaw surface is open.
     nonisolated let captureIsAllowed: @Sendable () -> Bool
+    nonisolated let boundsCropper: AXBoundsCropper
 
     init(
-        windowServer: any WindowServerReading = LiveWindowServerReader(),
         screenIsLocked: @escaping @Sendable () -> Bool = { ScreenLock.isLocked },
         captureIsAllowed: @escaping @Sendable () -> Bool = { ScreenCapture.acceptsCaptures }
     ) {
-        self.windowServer = windowServer
         self.screenIsLocked = screenIsLocked
         self.captureIsAllowed = captureIsAllowed
+        boundsCropper = AXBoundsCropper(screenIsLocked: screenIsLocked, captureIsAllowed: captureIsAllowed)
     }
 
     /// Consecutive capture passes skipped because the bar was mid-reflow.
@@ -65,13 +64,11 @@ final class MenuBarItemImageCache: @unchecked Sendable {
     /// skipCaptureWhileScreenLocked(_:).
     @ObservationIgnored var screenLockTransitions = ScreenLockTransitions()
 
-    /// Whether a concealed-section prewarm is running, and the prewarms
-    /// queued behind it. Main actor only. See
-    /// prewarmConcealedImages(sections:onlyMissingImages:).
-    @ObservationIgnored var isConcealedPrewarmRunning = false
+    /// One concealed-section prewarm at a time. Taking it makes any pass admitted before it go stale.
+    @ObservationIgnored private(set) lazy var prewarmSlot = RevealCaptureSlot { [weak self] in self?.appState?.itemManager.layoutPublication.invalidate() }
+
     /// When recapture last asked for a fresh inventory walk; see requestInventoryRefresh(reason:).
     @ObservationIgnored var lastInventoryRefreshRequest: ContinuousClock.Instant?
-    @ObservationIgnored var concealedPrewarmWaiters = [CheckedContinuation<Void, Never>]()
 
     /// Shares one recapture pass among overlapping requests. Main actor only.
     @ObservationIgnored let recaptureCoalescer = RecaptureCoalescer()
@@ -128,18 +125,8 @@ final class MenuBarItemImageCache: @unchecked Sendable {
     @ObservationIgnored
     var accessCounter: UInt64 = 0
 
-    /// Failed capture tracking to skip repeatedly failing items
-    nonisolated struct FailedCapture: Hashable {
-        let tag: MenuBarItemTag
-        let failureCount: Int
-        let lastFailureTime: Date
-    }
-
+    /// Failed capture tracking to skip repeatedly failing items. See FailedCapture.
     let failedCapturesLock = OSAllocatedUnfairLock<[MenuBarItemTag: FailedCapture]>(initialState: [:])
-
-    /// Displays whose hosting-window capture already failed since it last
-    /// succeeded, so the repeats log at debug instead of warning.
-    let hostingFailureWarnedDisplays = OSAllocatedUnfairLock<Set<CGDirectDisplayID>>(initialState: [])
 
     /// Configuration for failed capture handling
     static nonisolated let maxFailuresBeforeBlacklist = 3
@@ -172,11 +159,11 @@ final class MenuBarItemImageCache: @unchecked Sendable {
     /// Watches AppNavigationState's @Observable properties.
     private var navigationStateObservationTask: Task<Void, Never>?
 
-    /// Task observing AdvancedSettings.iconRefreshInterval, which is
+    /// Task observing LayoutSettings.iconRefreshInterval, which is
     /// @Observable rather than a Combine ObservableObject.
     private var iconRefreshIntervalObservationTask: Task<Void, Never>?
 
-    /// Task observing AdvancedSettings.alwaysUseAppIconForMenuBarItems.
+    /// Task observing LayoutSettings.alwaysUseAppIconForMenuBarItems.
     private var alwaysUseAppIconObservationTask: Task<Void, Never>?
 
     private var memoryPressureSource: DispatchSourceMemoryPressure?
@@ -203,10 +190,10 @@ final class MenuBarItemImageCache: @unchecked Sendable {
     @ObservationIgnored
     var diskLoadTask: Task<Void, Never>?
 
-    /// Bumped whenever the cache is emptied on purpose. A load merges only
-    /// under the generation it started with, so it cannot restore released images.
+    /// Where the lazy disk load stands: the generation a load must still be
+    /// in to merge, and whether a save is waiting for it.
     @ObservationIgnored
-    var diskLoadGeneration = 0
+    var diskLoad = DiskLoadState()
 
     /// A slot the cache publishes into, kept only for as long as the consumer
     /// that asked for it holds on.
@@ -225,7 +212,7 @@ final class MenuBarItemImageCache: @unchecked Sendable {
     /// chain re-arms itself, so a second installObservers() would leave two
     /// of them running for the life of the process.
     @ObservationIgnored
-    private var isObservingCapturesForGlyphSlots = false
+    var isObservingCapturesForGlyphSlots = false
 
     /// How long the app must go without a visible capture consumer before
     /// the cache is dropped.
@@ -248,7 +235,9 @@ final class MenuBarItemImageCache: @unchecked Sendable {
         idleTrimTask?.cancel()
         diskLoadTask?.cancel()
     }
+}
 
+extension MenuBarItemImageCache {
     // MARK: Activation
 
     /// Binds the cache to the app, installs its observers, and restores the
@@ -280,12 +269,11 @@ final class MenuBarItemImageCache: @unchecked Sendable {
 
     /// Whether anything off screen still has a claim on fresh pixels.
     ///
-    /// Only the alert-reveal watcher counts: it compares capture to capture.
-    /// A layout pane opened earlier does not, or background passes would undo
-    /// the idle trim.
+    /// Only the alert-reveal watcher counts, and only while Triggers is on: it
+    /// compares capture to capture. A layout pane opened earlier does not.
     @MainActor
-    func hasBackgroundCaptureDemand() -> Bool {
-        !MenuBarItemAlertReveals.identifiers().isEmpty
+    func hasBackgroundCaptureDemand(triggersOn: Bool? = nil) -> Bool {
+        !MenuBarItemAlertReveals.watched(in: appState, triggersOn: triggersOn).isEmpty
     }
 
     /// First consumer opened: cancel any pending trim, load disk once,
@@ -318,105 +306,108 @@ final class MenuBarItemImageCache: @unchecked Sendable {
         }
 
         if let appState {
-            memoryPressureSource?.cancel()
-            let source = DispatchSource.makeMemoryPressureSource(
-                eventMask: [.warning, .critical],
-                queue: .main
-            )
-            source.setEventHandler { [weak self] in
-                self?.handleMemoryPressure()
-            }
-            source.resume()
-            memoryPressureSource = source
+            installMemoryPressureSource()
 
             // Bridges the observed item cache into the Combine merge below.
             let itemCacheChangeSubject = PassthroughSubject<Void, Never>()
             let itemCacheTask = Task { @MainActor [weak self, itemManager = appState.itemManager] in
                 let changes = Observations { Self.captureInvalidationKey(itemManager.itemCache) }
-                var previous: CaptureInvalidationKey?
-                var isFirst = true
-                for await key in changes {
+                for await _ in changes.removeDuplicates().dropFirst() {
                     guard self != nil else { return }
-                    defer { isFirst = false }
-                    guard key != previous else { continue }
-                    previous = key
-                    if !isFirst {
-                        itemCacheChangeSubject.send(())
-                    }
+                    itemCacheChangeSubject.send(())
                 }
             }
             AnyCancellable { itemCacheTask.cancel() }
                 .store(in: &installed)
             ImageRecaptureTriggers.changes(itemCacheChanges: itemCacheChangeSubject)
-            .debounce(
-                for: .milliseconds(Constants.MenuBarTuning.imageCaptureObserverDebounceMilliseconds),
-                scheduler: DispatchQueue.main
-            )
-            .sink { [weak self] _ in
-                guard let self else {
-                    return
+                .debounce(
+                    for: .milliseconds(Constants.MenuBarTuning.imageCaptureObserverDebounceMilliseconds),
+                    scheduler: DispatchQueue.main
+                )
+                .sink { [weak self] _ in
+                    guard let self else {
+                        return
+                    }
+                    // Capture only if something will read the result; a closed
+                    // layout pane refills its own cache when it opens.
+                    let nav = self.makeNavigationStateSnapshot()
+                    let hasVisible = self.hasVisibleCaptureConsumer(nav: nav)
+                    let hasBackgroundDemand = self.hasBackgroundCaptureDemand()
+                    guard hasVisible || hasBackgroundDemand else {
+                        return
+                    }
+                    self.currentUpdateTask?.cancel()
+                    self.currentUpdateTask = Task { [weak self, hasBackgroundDemand] in
+                        await self?.refreshVisibleConsumersOrPrewarmLayoutCache(
+                            allowBackgroundCapture: hasBackgroundDemand
+                        )
+                    }
                 }
-                // Capture only if something will read the result; a closed
-                // layout pane refills its own cache when it opens.
-                let nav = self.makeNavigationStateSnapshot()
-                let hasVisible = self.hasVisibleCaptureConsumer(nav: nav)
-                let hasBackgroundDemand = self.hasBackgroundCaptureDemand()
-                guard hasVisible || hasBackgroundDemand else {
-                    return
-                }
-                self.currentUpdateTask?.cancel()
-                self.currentUpdateTask = Task { [weak self, hasBackgroundDemand] in
-                    await self?.refreshVisibleConsumersOrPrewarmLayoutCache(
-                        allowBackgroundCapture: hasBackgroundDemand
-                    )
-                }
-            }
-            .store(in: &installed)
+                .store(in: &installed)
 
-            // No debounce needed: startLiveRefreshIfNeeded() is idempotent.
-            navigationStateObservationTask?.cancel()
-            navigationStateObservationTask = Task { @MainActor [weak self] in
-                let changes = Observations { [weak self] in
-                    self?.makeNavigationStateSnapshot().liveCaptureScope
-                }
-                for await _ in changes {
-                    guard let self else { return }
-                    self.startLiveRefreshIfNeeded()
-                }
-            }
-
-            // Hotkey list expansion is handled by isItemHotkeyListExpanded's didSet.
-
-            // Restart the live loop on interval changes. The initial emission
-            // is a no-op through the liveRefreshTask guard.
-            iconRefreshIntervalObservationTask?.cancel()
-            iconRefreshIntervalObservationTask = Task { @MainActor [weak self, advancedSettings = appState.settings.advanced] in
-                let changes = Observations { advancedSettings.iconRefreshInterval }
-                for await _ in changes {
-                    guard let self else { return }
-                    guard self.liveRefreshTask != nil else { continue }
-                    self.liveRefreshTask?.cancel()
-                    self.liveRefreshTask = nil
-                    self.startLiveRefreshIfNeeded()
-                }
-            }
-
-            // Entries rot unread while app icons are on, so rebuild the cache
-            // when the preference turns off. The initial value is skipped.
-            alwaysUseAppIconObservationTask?.cancel()
-            alwaysUseAppIconObservationTask = Task { @MainActor [weak self, advancedSettings = appState.settings.advanced] in
-                var previous: Bool?
-                let changes = Observations { advancedSettings.alwaysUseAppIconForMenuBarItems }
-                for await alwaysUseAppIcon in changes {
-                    guard let self else { return }
-                    defer { previous = alwaysUseAppIcon }
-                    guard let previous, previous != alwaysUseAppIcon, !alwaysUseAppIcon else { continue }
-                    self.handleLivePreviewsReenabled()
-                }
-            }
+            observeNavigationAndLayoutSettings(appState: appState)
         }
 
         cancellables = installed
+    }
+
+    @MainActor
+    private func installMemoryPressureSource() {
+        memoryPressureSource?.cancel()
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: .main
+        )
+        source.setEventHandler { [weak self] in
+            self?.handleMemoryPressure()
+        }
+        source.resume()
+        memoryPressureSource = source
+    }
+
+    @MainActor
+    private func observeNavigationAndLayoutSettings(appState: AppState) {
+        // No debounce needed: startLiveRefreshIfNeeded() is idempotent.
+        navigationStateObservationTask?.cancel()
+        navigationStateObservationTask = Task { @MainActor [weak self] in
+            let changes = Observations { [weak self] in
+                self?.makeNavigationStateSnapshot().liveCaptureScope
+            }
+            for await _ in changes {
+                guard let self else { return }
+                self.startLiveRefreshIfNeeded()
+            }
+        }
+
+        // Hotkey list expansion is handled by isItemHotkeyListExpanded's didSet.
+
+        // Restart the live loop on interval changes. The initial emission
+        // is a no-op through the liveRefreshTask guard.
+        iconRefreshIntervalObservationTask?.cancel()
+        iconRefreshIntervalObservationTask = Task { @MainActor [weak self, layoutSettings = appState.settings.layout] in
+            let changes = Observations { layoutSettings.iconRefreshInterval }
+            for await _ in changes {
+                guard let self else { return }
+                guard self.liveRefreshTask != nil else { continue }
+                self.liveRefreshTask?.cancel()
+                self.liveRefreshTask = nil
+                self.startLiveRefreshIfNeeded()
+            }
+        }
+
+        // Entries rot unread while app icons are on, so rebuild the cache
+        // when the preference turns off. The initial value is skipped.
+        alwaysUseAppIconObservationTask?.cancel()
+        alwaysUseAppIconObservationTask = Task { @MainActor [weak self, layoutSettings = appState.settings.layout] in
+            var previous: Bool?
+            let changes = Observations { layoutSettings.alwaysUseAppIconForMenuBarItems }
+            for await alwaysUseAppIcon in changes {
+                guard let self else { return }
+                defer { previous = alwaysUseAppIcon }
+                guard let previous, previous != alwaysUseAppIcon, !alwaysUseAppIcon else { continue }
+                self.handleLivePreviewsReenabled()
+            }
+        }
     }
 
     // MARK: Live Refresh
@@ -442,7 +433,7 @@ final class MenuBarItemImageCache: @unchecked Sendable {
             settingsNavigationIdentifier: appState.navigationState.settingsNavigationIdentifier,
             isItemHotkeyListExpanded: isItemHotkeyListExpanded,
             isSimpleModeSettings: appState.navigationState.isSimpleModeSettings
-        )
+        ).including(appState.navigationState.settingsProcessCapture)
     }
 
     /// Refreshes the cache for whatever currently needs it, on screen or not.
@@ -570,7 +561,7 @@ final class MenuBarItemImageCache: @unchecked Sendable {
             let nav = makeNavigationStateSnapshot()
 
             let displayID = appState.itemManager.itemDisplayID
-                ?? windowServer.activeMenuBarDisplayID()
+                ?? Bridging.getActiveMenuBarDisplayID()
                 ?? CGMainDisplayID()
             guard NSScreen.screens.contains(where: { $0.displayID == displayID }) else {
                 changelessStreak = 0
@@ -578,7 +569,7 @@ final class MenuBarItemImageCache: @unchecked Sendable {
             }
 
             let sections = nav.liveCaptureScope.sections(
-                thawBarSection: appState.menuBarManager.thawBarPanel.currentSection
+                thawBarSection: appState.menuBarManager.thawBarPanelIfCreated?.currentSection
             )
             guard !sections.isEmpty else {
                 // Keep looping rather than break: ThawBar close() nils
@@ -723,7 +714,7 @@ extension MenuBarItemImageCache {
     /// Not an Observations task: the task would hold the cache that owns it, a
     /// cycle. onChange fires before the write lands, so the read is deferred.
     @MainActor
-    private func observeCapturesForGlyphSlots() {
+    func observeCapturesForGlyphSlots() {
         withObservationTracking {
             _ = capturesByTag
         } onChange: { [weak self] in
@@ -733,16 +724,6 @@ extension MenuBarItemImageCache {
                 self.observeCapturesForGlyphSlots()
             }
         }
-    }
-
-    /// Returns the current cache size for monitoring purposes.
-    var cacheSize: Int {
-        capturesByTag.count
-    }
-
-    /// Returns the number of tracked LRU entries for debugging.
-    var lruEntryCount: Int {
-        accessTimestamps.count
     }
 
     /// Validates cache entries and removes items with invalid window IDs.
@@ -759,21 +740,8 @@ extension MenuBarItemImageCache {
             appState.itemManager.managedItems.map(\.tag)
         )
 
-        // Non-system items match ignoring window ID, so disk-loaded entries
-        // (which have none) are not evicted.
-        let invalidTags = capturesByTag.keys.filter { tag in
-            let isValid = if tag.isSystemItem {
-                allValidTags.contains(tag)
-            } else {
-                containsTagMatchingIgnoringWindowID(allValidTags, target: tag)
-            }
-            let isPreserved = if tag.isSystemItem {
-                preservedTags.contains(tag)
-            } else {
-                containsTagMatchingIgnoringWindowID(preservedTags, target: tag)
-            }
-            return !isValid && !isPreserved
-        }
+        let validity = CapturedTagValidity(keeping: allValidTags.union(preservedTags))
+        let invalidTags = capturesByTag.keys.filter { !validity.keeps($0) }
 
         for invalidTag in invalidTags {
             capturesByTag.removeValue(forKey: invalidTag)
@@ -801,32 +769,6 @@ extension MenuBarItemImageCache {
         }
         MenuBarItemImageCache.diagLog.info(
             "Manual cache cleanup completed: removed \(removedCount) invalid entries, cleared \(failedCleared) failed captures"
-        )
-    }
-
-    /// Logs detailed cache information. Never called automatically.
-    func logCacheStatus(_ context: String = "Manual check") {
-        let imageSize = capturesByTag.count
-        let lruSize = accessTimestamps.count
-        let maxSize = Self.maxCacheSize
-        let usagePercent = (imageSize * 100) / maxSize
-        let (failedCount, blacklistedCount) = failedCapturesLock.withLock { dict in
-            (dict.count, dict.values.count(where: { $0.failureCount >= Self.maxFailuresBeforeBlacklist }))
-        }
-
-        let lruSorted = accessTimestamps.sorted { $0.value < $1.value }
-        let lruDescription = lruSorted.map { "\($0.key)" }.joined(separator: ", ")
-
-        MenuBarItemImageCache.diagLog.info(
-            """
-            === Image Cache Status: \(context) ===
-            Cache size: \(imageSize)/\(maxSize) (\(usagePercent)% full)
-            LRU order count: \(lruSize)
-            Failed captures: \(failedCount) (blacklisted: \(blacklistedCount))
-            Memory impact: ~\(imageSize * 100)KB (estimated)
-            LRU order: \(lruDescription)
-            ======================================
-            """
         )
     }
 }

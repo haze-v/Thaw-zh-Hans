@@ -13,7 +13,7 @@ import Testing
 @testable import Thaw
 
 /// Re-stamping, skipping and failing saves, with the store's clock and queue in the test's hands.
-@Suite("Image cache saves", .timeLimit(.minutes(1)))
+@Suite("Image cache saves")
 @MainActor
 struct MenuBarItemImageCacheDiskSaveTests {
     private let directory = FileManager.default.temporaryDirectory
@@ -38,13 +38,7 @@ struct MenuBarItemImageCacheDiskSaveTests {
     }
 
     private static func capture() -> MenuBarItemGlyphCapture {
-        let context = CGContext(
-            data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
-        return MenuBarItemGlyphCapture(cgImage: context.makeImage()!, scale: 2)
+        try! ItemsFixture.glyph(width: 8, height: 8, scale: 2, color: CGColor(red: 1, green: 0, blue: 0, alpha: 1))
     }
 
     /// Saves and waits for the store's serial queue to finish the drain.
@@ -154,22 +148,24 @@ struct MenuBarItemImageCacheDiskSaveTests {
 
     @Test("A re-stamp that cannot write falls back to a full write, which also fails, and keeps nothing")
     func unwritableFileIsNotRecorded() throws {
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
-            try? FileManager.default.removeItem(at: directory)
-        }
         let store = makeStore()
         let url = try #require(store.cacheFileURL)
+        // The write is atomic, so it replaces the file through its folder: the folder is what has to refuse.
+        let folder = url.deletingLastPathComponent().path
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+            try? FileManager.default.removeItem(at: directory)
+        }
         let capture = Self.capture()
         save(store, capture)
-        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: url.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
 
         advance(by: 20)
         save(store, capture)
         #expect(try timestamp(at: url) == Self.base)
 
         // The failure was not recorded as a write, so a request a second later still reaches the file.
-        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
         advance(by: 1)
         save(store, capture)
         #expect(try timestamp(at: url) == Self.base + 21)

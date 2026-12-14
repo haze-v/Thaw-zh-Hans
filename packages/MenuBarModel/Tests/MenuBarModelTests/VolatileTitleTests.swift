@@ -53,6 +53,28 @@ struct VolatileTitleTests {
         #expect(MenuBarItemTag.hasVolatileTitles("com.thermalforge.app"))
     }
 
+    @Test("WeChat's unread count does not create new layout items")
+    func weChatUnreadCountKeepsOneIdentity() {
+        let bundle = "com.tencent.xinWeChat"
+        #expect(MenuBarItemTag.hasVolatileTitles(bundle))
+        #expect(MenuBarItemTag.canonicalPersistentIdentifiers([
+            "\(bundle):Item-0",
+            "\(bundle): 3",
+            "\(bundle): 5",
+            "\(bundle): 10",
+        ]) == ["\(bundle):Item"])
+    }
+
+    @Test("QQ's unread badge does not create a second item")
+    func qqUnreadBadgeKeepsOneIdentity() {
+        let bundle = "com.tencent.qq"
+        #expect(MenuBarItemTag.hasVolatileTitles(bundle))
+        #expect(MenuBarItemTag.canonicalPersistentIdentifiers([
+            "\(bundle):Item-0",
+            "\(bundle):99+",
+        ]) == ["\(bundle):Item"])
+    }
+
     @Test("Another app from the same developer is untouched")
     func doesNotMatchSiblingApps() {
         // A developer-wide match would collapse Googly Eyes' stable title too.
@@ -60,18 +82,16 @@ struct VolatileTitleTests {
         #expect(!MenuBarItemTag.hasVolatileTitles("com.raycast.macos"))
     }
 
-    @Test("The volatile family is separate from the metric and countdown ones")
+    @Test("The volatile family is separate from the metric one")
     func familiesDoNotOverlap() {
         #expect(!MenuBarItemTag.hasDynamicMetricTitles("com.sindresorhus.Dato"))
-        #expect(!MenuBarItemTag.hasCountdownPrefixTitles("com.sindresorhus.Dato"))
         #expect(!MenuBarItemTag.hasVolatileTitles("com.bjango.istatmenus.status"))
-        #expect(!MenuBarItemTag.hasVolatileTitles("com.microsoft.Outlook"))
+        #expect(!MenuBarItemTag.hasDynamicMetricTitles("com.microsoft.Outlook"))
     }
 
-    @Test("ThermalForge is not mistaken for a metric or countdown title")
-    func thermalForgeIsNotMetricOrCountdown() {
+    @Test("ThermalForge is not mistaken for a metric or multiline title")
+    func thermalForgeIsNotMetricOrMultiline() {
         #expect(!MenuBarItemTag.hasDynamicMetricTitles("com.thermalforge.app"))
-        #expect(!MenuBarItemTag.hasCountdownPrefixTitles("com.thermalforge.app"))
         #expect(!MenuBarItemTag.hasMultilineStatusTitles("com.thermalforge.app"))
     }
 

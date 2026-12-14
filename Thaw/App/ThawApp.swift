@@ -22,6 +22,12 @@ enum ThawEntryPoint {
             if SettingsProcessApp.isRequested {
                 SettingsProcessApp.main()
             } else {
+                TestHosting.isolatePreferencesWhenHosted()
+                // NSApp must be created as the subclass before SwiftUI first asks for it.
+                _ = AppProcessApplication.shared
+                // Before the first status item exists, or macOS seats Thaw's items with its own spacing.
+                OwnStatusItemSpacing.install()
+                ResidentBench.startAfterLaunchIfRequested()
                 ThawApp.main()
             }
         }
@@ -30,6 +36,8 @@ enum ThawEntryPoint {
 
 struct ThawApp: App {
     init() {
+        // Before the first menu bar walk, which reads these settings.
+        AXProviderConfiguration.install(.thaw)
         ScreenCapture.setProbeLoggingEnabled {
             Defaults.bool(forKey: .diagnosticRestrictionSceneProbes)
         }

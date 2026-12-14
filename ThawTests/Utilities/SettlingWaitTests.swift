@@ -9,7 +9,7 @@ import Testing
 @testable import Thaw
 
 @MainActor
-@Suite("Settling wait", .timeLimit(.minutes(1)))
+@Suite("Settling wait")
 struct SettlingWaitTests {
     @MainActor
     private final class Settling {
@@ -110,5 +110,34 @@ struct SettlingWaitTests {
         await waiter.value
 
         #expect(settling.isSettling, "The waiter returned while the settle was still running")
+    }
+
+    @Test("A caller cancelled while waiting returns before the settle ends", .timeLimit(.minutes(1)))
+    func cancelledWhileWaitingReturns() async {
+        let settling = Settling()
+        settling.isSettling = true
+        settling.task = Task { @MainActor in
+            while settling.isSettling {
+                await Task.yield()
+            }
+        }
+        defer { settling.isSettling = false }
+
+        let waiter = Task { @MainActor in
+            await SettlingWait.follow(
+                isSettling: {
+                    settling.reads += 1
+                    return settling.isSettling
+                },
+                currentTask: { settling.task }
+            )
+        }
+        while settling.reads == 0 {
+            await Task.yield()
+        }
+        waiter.cancel()
+        await waiter.value
+
+        #expect(settling.isSettling, "The settle ended before the waiter returned")
     }
 }

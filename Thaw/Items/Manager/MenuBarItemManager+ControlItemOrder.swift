@@ -32,7 +32,7 @@ extension MenuBarItemManager {
         _ items: [MenuBarItem],
         controlItems: ControlItemPair
     ) async -> Bool {
-        guard appState != nil else { return false }
+        guard isStarted else { return false }
 
         // Before any bookkeeping, which would mark a lock-screen arrival known
         // or refused for good; untouched, it is still new after the unlock.
@@ -73,7 +73,7 @@ extension MenuBarItemManager {
         // During settling, tags can carry wrong namespaces before sourcePID
         // resolves; relocating on them would move every hidden item to visible.
         // Seed identifiers only and leave placement to the settling-end restore.
-        if isInStartupSettling {
+        if barSettling.isSettling {
             knownItemIdentifiers.formUnion(seedableIdentifiers())
             persistKnownItemIdentifiers()
             return false
@@ -108,7 +108,7 @@ extension MenuBarItemManager {
                 try await move(
                     item: thawIcon,
                     to: .rightOfItem(controlItems.hidden),
-                    options: ItemMoveOptions(skipInputPause: true)
+                    options: ItemMoveOptions()
                 )
             } catch {
                 MenuBarItemManager.diagLog.error("Failed to relocate Thaw icon \(thawIcon.logString): \(error)")
@@ -122,7 +122,7 @@ extension MenuBarItemManager {
                 try await move(
                     item: systemItem,
                     to: .rightOfItem(controlItems.hidden),
-                    options: ItemMoveOptions(skipInputPause: true)
+                    options: ItemMoveOptions()
                 )
             } catch {
                 MenuBarItemManager.diagLog.error("Failed to relocate system item \(systemItem.logString): \(error)")
@@ -139,9 +139,8 @@ extension MenuBarItemManager {
             // them would fight it. Checked by window owner, since the tag can
             // still be "Item-0" right after creation.
             if MenuBarSpacerManager.isSpacerTag(candidate.tag)
-                || appState?.spacerManager.ownsWindowID(candidate.windowID) == true
                 || (candidate.tag.isThawOwnedNamespace && candidate.tag.title.hasPrefix(GroupFolders.autosavePrefix))
-                || appState?.groupFolders.ownsWindowID(candidate.windowID) == true
+                || host.ownsWindow(candidate.windowID)
             {
                 MenuBarItemManager.diagLog.info(
                     "Skipping new-item relocation for Thaw spacer or proxy \(candidate.logString)"
@@ -152,18 +151,7 @@ extension MenuBarItemManager {
             // A later item of an app already on the bar joins its siblings:
             // macOS 27 hides an app as a whole, so placing it apart would hide
             // them all, or none of it.
-            if let appState,
-               let siblingSection = AppSiblingSections.sectionOfAppSiblings(
-                   of: candidate,
-                   among: items,
-                   section: { appState.menuBarManager.sectionController.authoredSection(for: $0.uniqueIdentifier) }
-               ),
-               siblingSection != effectiveNewItemsSection
-            {
-                MenuBarItemManager.diagLog.info(
-                    "New item \(candidate.logString) joins its app's other items in \(siblingSection.logString)"
-                )
-                _ = appState.menuBarManager.setSection(siblingSection, items: [candidate])
+            if joinAppSiblings(candidate, among: items) {
                 return true
             }
 
@@ -177,7 +165,7 @@ extension MenuBarItemManager {
 
             let destination = newItemsMoveDestination(for: controlItems, among: items)
             let target = destination.targetItem
-            if let appState,
+            if let assign = host.setSection,
                NewItemRoute(
                    section: effectiveNewItemsSection,
                    destinationIsDivider: target.isControlItem && target.tag != .visibleControlItem
@@ -186,7 +174,7 @@ extension MenuBarItemManager {
                 MenuBarItemManager.diagLog.info(
                     "Assigning new item \(candidate.logString) to \(effectiveNewItemsSection.logString)"
                 )
-                if let refusal = appState.menuBarManager.setSection(effectiveNewItemsSection, items: [candidate]) {
+                if let refusal = assign(effectiveNewItemsSection, [candidate]) {
                     Self.refusedArrivalRelocations[arrivalIdentity] = Date()
                     MenuBarItemManager.diagLog.info("Assignment of \(candidate.logString) was refused: \(refusal)")
                     return false
@@ -213,7 +201,7 @@ extension MenuBarItemManager {
                 let moved = try await move(
                     item: candidate,
                     to: destination,
-                    options: ItemMoveOptions(skipInputPause: true, allowParkedOffMenuBarSource: candidate.isParkedOffMenuBarBand(among: items))
+                    options: ItemMoveOptions(allowParkedOffMenuBarSource: candidate.isParkedOffMenuBarBand(among: items))
                 )
                 guard moved else {
                     Self.refusedArrivalRelocations[arrivalIdentity] = Date()
@@ -321,10 +309,10 @@ extension MenuBarItemManager {
         diagnosticContext: String = "structural restore",
         permit: borrowing StoreWritePermit
     ) -> Bool {
-        // Same stranded-control exemption from Manual as enforceControlItemOrder.
+        // Same Manual exemption as enforceControlItemOrder.
         // Startup settling still gates it: weight writes need a quiet bar.
-        guard !arrangementIsManual || ControlOrderRules.visibleControlIsStranded(among: items),
-              !isInStartupSettling else { return false }
+        guard !arrangementIsManual || ControlOrderRules.manualRelaysControls(controlItems, among: items),
+              !barSettling.isSettling else { return false }
         guard !ControlOrderRules.framesSpanSeveralBars(items) else {
             MenuBarItemManager.diagLog.debug("Skipping \(diagnosticContext): item frames span more than one bar")
             return false
@@ -338,7 +326,7 @@ extension MenuBarItemManager {
         // reveal path physically reconciles via achievable moves instead.
         guard !menuBarAgentIgnoresPreferredPositions,
               let visible = items.first(where: { $0.tag.matchesVisibleControlItem }),
-              let controller = appState?.menuBarManager.sectionController
+              let controller = sectionController
         else {
             return false
         }
@@ -355,7 +343,7 @@ extension MenuBarItemManager {
         // A reveal or hide re-lays the bar natively; re-permuting weights now
         // churns the store and flickers Thaw's icon. The settled normalization
         // restores order once the bar is quiet.
-        if appState?.menuBarManager.isRevealHideTransitionActive == true {
+        if barSettling.isRevealTransitionActive {
             MenuBarItemManager.diagLog.debug(
                 "Skipping structural position rewrite: reveal/hide transition in flight"
             )
@@ -427,10 +415,9 @@ extension MenuBarItemManager {
         reason: StructuralControlOrderReason,
         permit: borrowing StoreWritePermit
     ) async -> Bool {
-        // Manual owns the app order, but a stranded control item is still
-        // reseated; the re-lay below moves only control items.
-        guard !arrangementIsManual || ControlOrderRules.visibleControlIsStranded(among: items) else { return false }
-        let hidden = controlItems.hidden
+        // Manual owns the app order, but stranded or out-of-order controls are
+        // still reseated; the re-lay below moves only control items.
+        guard !arrangementIsManual || ControlOrderRules.manualRelaysControls(controlItems, among: items) else { return false }
         var didRestoreOrder = false
 
         // macOS 27's runtime host owns the actual control-item order. This
@@ -445,66 +432,6 @@ extension MenuBarItemManager {
             didRestoreOrder = true
         }
 
-        let experimentalSystemItemHiding = appState?.settings.advanced
-            .enableExperimentalSystemItemHiding ?? false
-        guard hidden.isPhysicallyOrderable(
-            experimentalSystemItemHiding: experimentalSystemItemHiding
-        ) else {
-            // Zero-width section dividers are not ⌘-draggable on macOS 27;
-            // concealment is assignment-driven instead of divider-relative.
-            return didRestoreOrder
-        }
-
-        let sectionAssignment = appState?.menuBarManager.sectionController
-            .sectionAssignment ?? [:]
-        guard let destination = MenuBarLayoutPlannerProvider.current.dividerMoveDestination(
-            items: items,
-            sectionAssignment: sectionAssignment,
-            controlItems: controlItems,
-            experimentalSystemItemHiding: experimentalSystemItemHiding
-        ) else {
-            return didRestoreOrder
-        }
-
-        do {
-            MenuBarItemManager.diagLog.info(
-                "macOS 27: moving hidden divider left of the visible section"
-            )
-            try await move(
-                item: hidden,
-                to: destination,
-                options: ItemMoveOptions(skipInputPause: true, allowSectionBoundaryTarget: true)
-            )
-            didRestoreOrder = true
-        } catch {
-            MenuBarItemManager.diagLog.error(
-                "Error enforcing macOS 27 hidden divider boundary: \(error)"
-            )
-        }
-
-        // Enforce always-hidden divider left of hidden divider.
-        // Skip synthetic items (off-screen); only enforce when both
-        // dividers have real geometry so the relative check is meaningful.
-        if let alwaysHidden = controlItems.alwaysHidden,
-           hidden.isOnScreen, alwaysHidden.isOnScreen,
-           hidden.bounds.maxX <= alwaysHidden.bounds.minX
-        {
-            do {
-                MenuBarItemManager.diagLog.info(
-                    "macOS 27: moving always-hidden divider left of hidden divider"
-                )
-                try await move(
-                    item: alwaysHidden,
-                    to: .leftOfItem(hidden),
-                    options: ItemMoveOptions(skipInputPause: true)
-                )
-                didRestoreOrder = true
-            } catch {
-                MenuBarItemManager.diagLog.error(
-                    "Error enforcing macOS 27 always-hidden divider order: \(error)"
-                )
-            }
-        }
         return didRestoreOrder
     }
 }

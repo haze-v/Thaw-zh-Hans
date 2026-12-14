@@ -9,6 +9,7 @@ import AppKit
 import MenuBarModel
 import Testing
 @testable import Thaw
+import ThawUI
 
 /// How the launcher operations read a real AppState: which items they list and
 /// which stores each answer comes from.
@@ -16,15 +17,7 @@ import Testing
 @Suite("Launcher URI live environment", .serialized, .scratchDefaults)
 struct LauncherURILiveEnvironmentTests {
     private func item(_ tag: MenuBarItemTag, ownerPID: pid_t = pid_t.max, sourcePID: pid_t? = nil) -> MenuBarItem {
-        MenuBarItem(
-            tag: tag,
-            windowID: 1,
-            ownerPID: ownerPID,
-            sourcePID: sourcePID,
-            bounds: CGRect(x: 100, y: 0, width: 24, height: 24),
-            title: tag.title,
-            isOnScreen: true
-        )
+        ItemsFixture.item(tag.title, tag: tag, ownerPID: ownerPID, sourcePID: sourcePID)
     }
 
     private func appTag(_ title: String = "Item") -> MenuBarItemTag {

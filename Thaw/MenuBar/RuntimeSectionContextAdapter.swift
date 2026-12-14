@@ -9,11 +9,12 @@ import Cocoa
 import MenuBarModel
 import PlatformRuntimeKit
 import ThawAXCore
+import ThawAXProvider
 import ThawCapture
 
 @MainActor
 final class RuntimeSectionContextAdapter: RuntimeSectionContext {
-    private weak var appState: AppState?
+    private(set) weak var appState: AppState?
 
     /// The settings this component reads. MenuBarEngineConfiguration states
     /// why the engine holds this rather than AppState.
@@ -125,11 +126,11 @@ final class RuntimeSectionContextAdapter: RuntimeSectionContext {
     }
 
     func shouldDeferMenuBarMutation() -> Bool {
-        appState?.menuBarManager.shouldDeferBarMutation ?? false
+        appState?.menuBarManager.barSettling.hold(for: .barMutation) != nil
     }
 
     func isThawBarShowing() -> Bool {
-        appState?.menuBarManager.thawBarPanel.currentSection != nil
+        appState?.menuBarManager.thawBarPanelIfCreated?.currentSection != nil
     }
 
     func isMenuBarHiddenBySystem() -> Bool {
@@ -183,7 +184,10 @@ final class RuntimeSectionContextAdapter: RuntimeSectionContext {
     }
 
     func updateControlItemStates() {
-        appState?.menuBarManager.updateControlItemStates()
+        guard let appState else { return }
+        appState.menuBarManager.updateControlItemStates()
+        // The engine calls this right after macOS's overflow appears or goes away.
+        appState.nativeOverflowPresence.refresh(displays: connectedDisplayIDs(), from: appState.menuBarManager.sectionController)
     }
 
     func scheduleNativeOverflowRebalance() {
@@ -197,9 +201,9 @@ final class RuntimeSectionContextAdapter: RuntimeSectionContext {
     }
 
     func enableAlwaysHiddenSectionRevealIfNeeded() {
-        guard let advanced = appState?.settings.advanced else { return }
-        if !advanced.enableAlwaysHiddenSection {
-            advanced.enableAlwaysHiddenSection = true
+        guard let layout = appState?.settings.layout else { return }
+        if !layout.enableAlwaysHiddenSection {
+            layout.enableAlwaysHiddenSection = true
         }
     }
 
@@ -260,7 +264,7 @@ final class RuntimeSectionContextAdapter: RuntimeSectionContext {
     }
 
     private func logControlItemCrops(reason: String, items: [MenuBarItem]) async {
-        let displayID = Bridging.getActiveMenuBarDisplayID() ?? CGMainDisplayID()
+        let displayID = Bridging.activeMenuBarDisplayID
         await ScreenCapture.logMenuBarHostingWindowCandidates(displayID: displayID, reason: reason)
 
         guard let capture = await ScreenCapture.captureMenuBarHostingWindowAsync(displayID: displayID) else {
@@ -307,7 +311,9 @@ final class RuntimeSectionContextAdapter: RuntimeSectionContext {
                 item.uniqueIdentifier == identifier.rawValue
         }
     }
+}
 
+extension RuntimeSectionContextAdapter {
     private func probeHiddenTriggerPressIfEnabled(reason: String) {
         guard Defaults.bool(forKey: .diagnosticRestrictionProbeHiddenTriggerPress) else { return }
         guard let element = controlAXElement(matching: .hidden) else {
@@ -327,10 +333,10 @@ final class RuntimeSectionContextAdapter: RuntimeSectionContext {
 
     private func controlAXElement(matching identifier: ControlItemIdentifier) -> AXElement? {
         guard let runningApp = NSWorkspace.shared.runningApplications.first(where: {
-            Constants.isThawOwnedBundleIdentifier($0.bundleIdentifier)
-        }),
-            let app = AXHelpers.application(for: runningApp),
-            let extrasMenuBar = AXHelpers.extrasMenuBar(for: app)
+                  ThawMenuBarIdentity.owns(bundleIdentifier: $0.bundleIdentifier)
+              }),
+              let app = AXHelpers.application(for: runningApp),
+              let extrasMenuBar = AXHelpers.extrasMenuBar(for: app)
         else {
             return nil
         }
@@ -342,15 +348,13 @@ final class RuntimeSectionContextAdapter: RuntimeSectionContext {
 
     private func resolvedAXIdentifier(for element: AXElement) -> String? {
         let attributes = AXHelpers.menuBarChildAttributes(for: element)
-        return attributes.identifier?.runtimeNonEmpty
+        return attributes.identifier?.nonEmpty
             ?? attributes.children
-            .compactMap { AXHelpers.descendantAttributes(for: $0).identifier?.runtimeNonEmpty }
+            .compactMap { AXHelpers.descendantAttributes(for: $0).identifier?.nonEmpty }
             .first
-            ?? attributes.title?.runtimeNonEmpty
+            ?? attributes.title?.nonEmpty
     }
-}
 
-extension RuntimeSectionContextAdapter {
     func synchronizeVisibleItemGeometry(revealing section: MenuBarSectionName) async {
         guard let itemManager = appState?.itemManager else { return }
         await RevealTurns.restoreOrder(revealing: section, cause: revealAttribution.reconcileCause, on: itemManager)
@@ -360,6 +364,8 @@ extension RuntimeSectionContextAdapter {
         guard let itemManager = appState?.itemManager else { return }
         await RevealTurns.reconcileBoundaries(revealing: section, cause: revealAttribution.reconcileCause, on: itemManager)
     }
+
+    func refreshLayoutAfterReveal() { RevealTurns.refreshLayout(on: appState?.itemManager) }
 
     func prepareRevealedOrder() {
         appState?.itemManager.prepareReveal(cause: revealAttribution.preRevealCause)
@@ -375,17 +381,11 @@ extension RuntimeSectionContextAdapter {
     func isMenuOpen(forItem identifier: String) async -> Bool {
         let key = MenuBarItemTag.canonicalPersistentIdentifier(identifier)
         guard let item = appState?.itemManager.managedItems.first(where: {
-            MenuBarItemTag.canonicalPersistentIdentifier($0.uniqueIdentifier) == key
+            $0.canonicalIdentifier == key
         }) else {
             return await menuOpenMonitor.isAnyMenuOpen()
         }
         return await menuOpenMonitor.isMenuOpen(ownedBy: item.reactionPIDs)
-    }
-}
-
-private extension String {
-    var runtimeNonEmpty: String? {
-        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self
     }
 }
 

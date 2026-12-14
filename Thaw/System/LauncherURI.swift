@@ -18,6 +18,8 @@ nonisolated struct LauncherURIRequest: Equatable, Sendable {
     let requestId: String?
     /// The parsed move, present only for move-item.
     let move: Result<LayoutBatchMove, LayoutBatchMoveError>?
+    /// Present only for the operations that read the Thaw Bar.
+    let thawBar: SettingsURIThawBarQuery?
 
     /// Whether the caller gave Thaw anywhere to send a response.
     var hasResponseMechanism: Bool {
@@ -31,6 +33,7 @@ nonisolated struct LauncherURIRequest: Equatable, Sendable {
         self.broadcast = query.broadcast
         self.requestId = query.requestId
         self.move = query.move.map(LayoutBatchMove.parse)
+        self.thawBar = query.thawBar
     }
 
     /// Returns nil when the URL's host is not a launcher operation.
@@ -51,6 +54,8 @@ nonisolated enum LauncherProfileApplyOutcome: String, Sendable {
     case profileUnavailable
     /// The profile exists but its file could not be read.
     case applyFailed
+    /// Profiles is turned off, so no profile is applied.
+    case profilesOff
 
     var isSuccess: Bool {
         self == .applied || self == .appliedWithoutLayout
@@ -211,6 +216,8 @@ nonisolated enum LauncherURIResponse {
             details = "No saved profile has this identifier"
         case .applyFailed:
             details = "The profile could not be loaded"
+        case .profilesOff:
+            details = "Profiles is turned off"
         }
         return failure(
             payload.outcome,

@@ -25,9 +25,14 @@ final class RecordingSectionController: MenuBarSectionControlling, ObservedOrder
     private(set) var identifierAssignments = [(MenuBarSectionName, String)]()
     /// What section(for:) answers per identifier; anything else is Hidden.
     var sectionsByIdentifier = [String: MenuBarSectionName]()
+    /// What section(for:) answers for an item, by its unique identifier; anything else is Hidden.
+    var itemSections = [String: MenuBarSectionName]()
+    /// What authoredSection(for:) answers per identifier; anything else is Hidden.
+    var authoredSections = [String: MenuBarSectionName]()
     private(set) var sectionOrderCalls = [(MenuBarSectionName, [String])]()
     private(set) var temporaryReveals = [String]()
     private(set) var scheduledConceals = [String]()
+    private(set) var immediateConceals = [String]()
 
     init(order: [MenuBarSectionName: [String]] = [:]) {
         sectionItemOrder = order
@@ -78,9 +83,7 @@ final class RecordingSectionController: MenuBarSectionControlling, ObservedOrder
         true
     }
 
-    var revealedSection: MenuBarSectionName? {
-        nil
-    }
+    var revealedSection: MenuBarSectionName?
 
     var isHidingAvailable: Bool {
         true
@@ -106,8 +109,8 @@ final class RecordingSectionController: MenuBarSectionControlling, ObservedOrder
         false
     }
 
-    func section(for _: MenuBarItem) -> MenuBarSectionName {
-        .hidden
+    func section(for item: MenuBarItem) -> MenuBarSectionName {
+        itemSections[item.uniqueIdentifier] ?? .hidden
     }
 
     func section(for identifier: String) -> MenuBarSectionName {
@@ -139,8 +142,8 @@ final class RecordingSectionController: MenuBarSectionControlling, ObservedOrder
         items
     }
 
-    func authoredSection(for _: String) -> MenuBarSectionName {
-        .hidden
+    func authoredSection(for identifier: String) -> MenuBarSectionName {
+        authoredSections[identifier] ?? .hidden
     }
 
     func snapshot(for _: String) -> MenuBarItem? {
@@ -178,7 +181,10 @@ final class RecordingSectionController: MenuBarSectionControlling, ObservedOrder
         sectionAssignments.append((section, item.uniqueIdentifier))
     }
 
-    func concealTemporarilyRevealedItem(_: String) {}
+    func concealTemporarilyRevealedItem(_ identifier: String) {
+        immediateConceals.append(identifier)
+    }
+
     func concealItemTemporarily(_: String) {}
     func revealTransientlyConcealedItem(_: String) {}
     func regatherGroups() {}
@@ -186,7 +192,13 @@ final class RecordingSectionController: MenuBarSectionControlling, ObservedOrder
         false
     }
 
-    func notePreferredPositionsSelfWrite() {}
+    /// How many times Thaw said it wrote the preferred positions itself.
+    private(set) var preferredPositionSelfWrites = 0
+
+    func notePreferredPositionsSelfWrite() {
+        preferredPositionSelfWrites += 1
+    }
+
     func refreshHidingAvailability() -> Bool {
         false
     }

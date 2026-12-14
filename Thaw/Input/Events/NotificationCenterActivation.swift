@@ -7,7 +7,9 @@
 
 import AppKit
 import CoreGraphics
+import DequeModule
 import Foundation
+import ThawConcurrency
 
 @MainActor
 final class NotificationCenterActivation {
@@ -36,12 +38,15 @@ final class NotificationCenterActivation {
     private let panelPresenting: () -> Bool
     private let report: (Outcome) -> Void
     private let now: () -> ContinuousClock.Instant
-    private var pending: [Request] = []
+    private var pending: Deque<Request> = []
     private var worker: Task<Void, Never>?
     private let restoreSlot = TaskSlot()
     private var restoreLease: (() -> Void)?
     private var leaseAcquiredAt: ContinuousClock.Instant?
+    private var leaseAwaitsPress = false
     private var restorationPause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// Set once a quick restore brought no panel; later clicks hold the release until the panel shows.
+    private(set) var holdsUntilPanel = false
 
     /// How long a release must be held before the replayed activation posts,
     /// counted from lease acquisition (the physical press when prepared at mouse-down).
@@ -62,16 +67,20 @@ final class NotificationCenterActivation {
     /// finishes before the bar returns.
     static let dismissGrace = Duration.milliseconds(120)
 
-    /// Hidden default that turns the bridge off. Clock clicks and the shortcut then
-    /// go to macOS untouched, which cannot open the panel while items are hidden.
-    nonisolated static let bridgeDisabledKey = Defaults.Key.disableNotificationCenterBridge.rawValue
+    /// How long MenuBarAgent gets to take a replayed clock click before concealment returns.
+    /// The panel stays open once the click is taken, so the hidden items show only this long.
+    static let pressSettle = Duration.milliseconds(40)
 
-    nonisolated static func isBridgeEnabled(in defaults: UserDefaults = .standard) -> Bool {
-        !defaults.bool(forKey: bridgeDisabledKey)
-    }
+    /// How long a quick restore waits for the panel before the click is sent again, held.
+    static let quickPanelTimeout = Duration.milliseconds(600)
 
     var isBusy: Bool {
         worker != nil || restoreLease != nil
+    }
+
+    /// A click on the clock closes an open panel without a release.
+    var isPanelPresenting: Bool {
+        panelPresenting()
     }
 
     init(
@@ -89,13 +98,15 @@ final class NotificationCenterActivation {
     /// Notification Center is presenting when its panel window is on-screen.
     /// The flag flips within ~100 ms of open and close, inside one poll interval.
     private static nonisolated func systemPanelPresenting() -> Bool {
-        let owners = Set(
-            NSRunningApplication.runningApplications(withBundleIdentifier: panelOwnerBundleID)
-                .map(\.processIdentifier)
-        )
-        guard !owners.isEmpty else { return false }
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        return list.contains { isPanelWindow($0, panelOwners: owners) }
+        autoreleasepool {
+            let owners = Set(
+                NSRunningApplication.runningApplications(withBundleIdentifier: panelOwnerBundleID)
+                    .map(\.processIdentifier)
+            )
+            guard !owners.isEmpty else { return false }
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+            return list.contains { isPanelWindow($0, panelOwners: owners) }
+        }
     }
 
     private nonisolated static let panelOwnerBundleID = "com.apple.notificationcenterui"
@@ -111,6 +122,7 @@ final class NotificationCenterActivation {
     }
 
     func enqueue(_ request: Request) {
+        leaseAwaitsPress = false
         pending.append(request)
         if restoreLease != nil {
             scheduleRestoration(panelWasPresentingAtStart: panelPresenting())
@@ -119,23 +131,29 @@ final class NotificationCenterActivation {
     }
 
     /// Acquires the release lease at mouse-down so mouse-up needs no added settle.
-    /// A press that never completes restores itself at the usual bound.
+    @discardableResult
     func prepareLease(
         begin: @escaping () -> Lease,
         restore: @escaping () -> Void
-    ) {
+    ) -> Lease {
         guard restoreLease == nil else {
             scheduleRestoration(panelWasPresentingAtStart: panelPresenting())
-            return
+            return .acquired
         }
-        switch begin() {
-        case .acquired:
+        let lease = begin()
+        if lease == .acquired {
             restoreLease = restore
             leaseAcquiredAt = now()
+            leaseAwaitsPress = true
             scheduleRestoration(panelWasPresentingAtStart: panelPresenting())
-        case .notRequired, .unavailable:
-            break
         }
+        return lease
+    }
+
+    /// Leaves a lease an earlier click still needs.
+    func abandonPress() {
+        guard leaseAwaitsPress else { return }
+        restoreAssertion()
     }
 
     func cancel() {
@@ -180,6 +198,7 @@ final class NotificationCenterActivation {
         begin: () -> Lease,
         restore: @escaping () -> Void,
         send: () -> Void,
+        restoreOnceTaken: Bool = false,
         pause: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async {
         guard !Task.isCancelled else { return }
@@ -196,6 +215,8 @@ final class NotificationCenterActivation {
                 return
             }
         }
+        // The replay owns the lease now, so a press dragged off the Clock leaves it.
+        leaseAwaitsPress = false
         restorationPause = pause
         do {
             let panelWasPresentingAtStart = panelPresenting()
@@ -215,11 +236,42 @@ final class NotificationCenterActivation {
             try Task.checkCancellation()
             send()
             if restoreLease != nil {
-                scheduleRestoration(panelWasPresentingAtStart: panelWasPresentingAtStart)
+                let quick = restoreOnceTaken && !panelWasPresentingAtStart && !holdsUntilPanel
+                try await restoreAfterSend(quick: quick, panelWasPresentingAtStart: panelWasPresentingAtStart, begin: begin, restore: restore, send: send, pause: pause)
             }
         } catch {
             restoreAssertion()
         }
+    }
+
+    /// A quick restore puts concealment back once the click is taken; one that brings no panel is sent again, held.
+    private func restoreAfterSend(
+        quick: Bool,
+        panelWasPresentingAtStart: Bool,
+        begin: () -> Lease,
+        restore: @escaping () -> Void,
+        send: () -> Void,
+        pause: @escaping (Duration) async throws -> Void
+    ) async throws {
+        guard quick else {
+            return scheduleRestoration(panelWasPresentingAtStart: panelWasPresentingAtStart)
+        }
+        try await pause(Self.pressSettle)
+        restoreAssertion()
+        var waited = Duration.zero
+        while !panelPresenting() {
+            guard waited < Self.quickPanelTimeout else {
+                holdsUntilPanel = true
+                report(.panelNeverOpened)
+                // A panel that turns up now or during the resend's settle would be closed by it.
+                guard !panelPresenting() else { return report(.panelOpened) }
+                await replay(begin: begin, restore: restore, send: { if !panelPresenting() { send() } }, pause: pause)
+                return
+            }
+            try await pause(Self.pollInterval)
+            waited += Self.pollInterval
+        }
+        report(.panelOpened)
     }
 
     private func scheduleRestoration(panelWasPresentingAtStart: Bool) {
@@ -266,6 +318,17 @@ final class NotificationCenterActivation {
         let restore = restoreLease
         restoreLease = nil
         leaseAcquiredAt = nil
+        leaseAwaitsPress = false
         restore?()
+    }
+}
+
+extension NotificationCenterActivation {
+    /// Hidden default that turns the bridge off. Clock clicks and the shortcut then
+    /// go to macOS untouched, which cannot open the panel while items are hidden.
+    nonisolated static let bridgeDisabledKey = Defaults.Key.disableNotificationCenterBridge.rawValue
+
+    nonisolated static func isBridgeEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        !defaults.bool(forKey: bridgeDisabledKey)
     }
 }

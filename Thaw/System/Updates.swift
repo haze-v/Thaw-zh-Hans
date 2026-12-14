@@ -8,48 +8,7 @@
 import Combine
 import Sparkle
 import SwiftUI
-
-/// Sparkle appcast channels Thaw publishes to.
-nonisolated enum UpdateChannel: String, CaseIterable, Identifiable {
-    /// Default channel (no sparkle:channel in the appcast).
-    case stable
-    /// Development / RC builds (sparkle:channel = beta).
-    case beta
-    /// Alpha builds for macOS 27 (sparkle:channel = alpha).
-    case alpha
-
-    /// Stable carries incompatible builds, so offering it would stop updates.
-    static let selectable: [UpdateChannel] = [.beta, .alpha]
-
-    /// Preserve the persisted key so existing channel choices carry over.
-    static let defaultsKey = "UpdateChannel"
-
-    var id: String {
-        rawValue
-    }
-
-    var localized: LocalizedStringKey {
-        switch self {
-        case .stable: "Stable"
-        case .beta: "Beta"
-        case .alpha: "Alpha"
-        }
-    }
-
-    /// Sparkle channel names to allow in addition to the default channel.
-    /// Alpha also takes betas: a beta is a later build than the alphas before
-    /// it, and releases are tagged with one channel each.
-    var allowedSparkleChannels: Set<String> {
-        switch self {
-        case .stable:
-            []
-        case .beta:
-            ["beta"]
-        case .alpha:
-            ["alpha", "beta"]
-        }
-    }
-}
+import ThawUI
 
 @MainActor
 @Observable
@@ -84,13 +43,17 @@ final class UpdatesManager: NSObject {
         }
     }
 
-    /// Fall back to Beta for unusable choices, including Stable's incompatible builds.
     static nonisolated func storedUpdateChannel() -> UpdateChannel {
-        guard let raw = UserDefaults.standard.string(forKey: UpdateChannel.defaultsKey),
-              let channel = UpdateChannel(rawValue: raw),
-              UpdateChannel.selectable.contains(channel)
-        else {
-            return .beta
+        channel(
+            saved: UserDefaults.standard.string(forKey: UpdateChannel.defaultsKey),
+            runningVersion: Bundle.main.versionString ?? ""
+        )
+    }
+
+    /// The saved channel, or the running build's when none usable is saved.
+    static nonisolated func channel(saved: String?, runningVersion: String) -> UpdateChannel {
+        guard let saved, let channel = UpdateChannel(rawValue: saved), UpdateChannel.selectable.contains(channel) else {
+            return UpdateChannel(version: runningVersion)
         }
         return channel
     }
@@ -239,7 +202,7 @@ final class UpdatesManager: NSObject {
         }
         startUpdaterIfNeeded()
         // Activate the app in case an alert needs to be displayed.
-        appState.activate(withPolicy: .regular)
+        appState.activate(withPolicy: appState.userWindowActivationPolicy)
         appState.openWindow(.settings)
         updater.checkForUpdates()
     }
@@ -335,5 +298,13 @@ extension UpdatesManager: @MainActor SPUStandardUserDriverDelegate {
         guard let appState else { return }
         appState.pendingUpdateVersion = update.displayVersionString
         appState.openWindow(.whatsNew)
+    }
+}
+
+extension UpdatesManager: AutomaticUpdateSwitches {}
+
+extension UpdatesManager: AboutUpdatesModel {
+    var canCheckNow: Bool {
+        canCheckForUpdates
     }
 }

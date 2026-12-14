@@ -1,0 +1,1 @@
+../../../../../../../Thaw/Items/Manager/MenuBarItemManager+ArrangementMode.swift

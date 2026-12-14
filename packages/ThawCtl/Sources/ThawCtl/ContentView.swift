@@ -160,13 +160,15 @@ struct ContentView: View {
     }
 
     /// Keep this list in step with SettingsURIHandler.keyTable in
-    /// Thaw/System/SettingsURIHandler.swift. ThawCtl is a separate package and
+    /// Thaw/System/SettingsURIHandler.swift, and with the flags in
+    /// Thaw/System/PerDisplayURIKeys.swift. ThawCtl is a separate package and
     /// cannot import the app target, so the names are repeated rather than
     /// derived. Only writable keys belong here; getKeys lists the read-only ones.
     private var booleanKeys: [String] {
         [
             "showThawIcon", "customThawIconIsTemplate", "simpleMode",
-            "showSettingDescriptions", "lockThawBarPosition", "showThawBarOnlyWithInlineReveal", "showThawBarOnlyLauncher",
+            "showSettingDescriptions", "showDockIconWithSettings", "blackSettingsBackground",
+            "lockThawBarPosition", "useThawBarOnNotchOverflow",
             "useThawBarOnlyOnNotchedDisplay", "thawBarLocationOnHotkey",
             "showOnClick", "showOnHover", "showOnScroll",
             "autoRehide", "enableAlwaysHiddenSection", "showAllSectionsOnUserDrag",
@@ -174,10 +176,13 @@ struct ContentView: View {
             "autoZenWhileSharingScreen", "enableDiagnosticLogging",
             "enableMenuBarItemOverflow",
             "enableExperimentalOverflowPrevention", "alwaysUseAppIconForMenuBarItems",
-            "enableMenuBarItemDescenders", "enableSwapBar", "enableControlItemPanel",
-            "fetchReleaseNotes", "enableRecordingWatch", "zenModeWhileRecording",
+            "enableMenuBarItemDescenders", "enableSwapBar",
+            "swapOnThawIconClick", "searchOnThawIconClick", "showAlwaysHiddenOnIconDoubleClick",
+            "fetchReleaseNotes", "showReleaseNotesAfterUpdate", "showSpaceIndicator",
+            "enableRecordingWatch", "zenModeWhileRecording",
             "enableDesktopMenuHiding",
-            "searchIncludeVisible", "searchIncludeHidden", "searchIncludeAlwaysHidden",
+            // Per display: the Display UUID field names one, and Thaw picks its default displays without it.
+            "useThawBar", "alwaysShowHiddenItems", "thawBarTrimsItemMargins", "useThawBarForAlwaysHidden",
         ]
     }
 
@@ -185,9 +190,10 @@ struct ContentView: View {
         ["all"] + booleanKeys + [
             "enableExperimentalSystemItemHiding",
             "rehideInterval", "tempShowInterval", "showOnHoverDelay", "tooltipDelay",
-            "iconRefreshInterval", "menuBarItemAlertRevealCooldown",
-            "menuBarOrderFulfillmentTimeout", "rehideStrategy", "useThawBar",
-            "thawBarLocation", "alwaysShowHiddenItems", "thawBarLayout", "gridColumns",
+            "iconRefreshInterval",
+            "menuBarOrderFulfillmentTimeout", "rehideStrategy", "settingsAppearance",
+            "thawBarLocation", "thawBarLayout", "gridColumns",
+            "thawBarItemScale", "thawBarItemSpacing", "itemSpacingOffset",
             "version", "displays",
         ]
     }
@@ -197,14 +203,20 @@ struct ContentView: View {
     private var responsePanel: some View {
         VStack(spacing: 0) {
             // Display UUID field
-            HStack {
-                Text("Display UUID (optional):")
-                    .font(.caption)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Display UUID (optional):")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("Blank", text: $displayUUID)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                        .controlSize(.small)
+                }
+                Text("When blank, Set and Toggle use the setting's default displays and Get reads the active one.")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
-                TextField("Paste a display UUID", text: $displayUUID)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.caption)
-                    .controlSize(.small)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(6)
 

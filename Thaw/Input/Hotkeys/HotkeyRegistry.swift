@@ -9,6 +9,7 @@ import Carbon.HIToolbox
 import Cocoa
 import Combine
 import MenuBarModel
+import ThawUI
 
 /// Registers global hotkeys with Carbon and routes IDs to closures through one shared dispatcher handler.
 final class HotkeyRegistry {
@@ -58,7 +59,7 @@ final class HotkeyRegistry {
         }
     }
 
-    private let signature = OSType(1_231_250_720) // OSType for Ice
+    private let signature = OSType(1_231_250_720) // The four-character code the hotkeys register under.
 
     /// A process-wide counter prevents ID collisions between registries sharing the signature.
     @MainActor private static var lastIdentifier: UInt32 = 0

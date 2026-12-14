@@ -14,15 +14,14 @@ import Testing
 @Suite("Boundary repair pass")
 struct BoundaryRepairPassTests {
     private func item(_ title: String, x: CGFloat = 100) -> MenuBarItem {
-        MenuBarItem(
-            tag: MenuBarItemTag(namespace: .string("test.repair"), title: title),
-            windowID: 1,
-            ownerPID: 100,
-            sourcePID: 100,
-            bounds: CGRect(x: x, y: 0, width: 24, height: 24),
-            title: title,
-            isOnScreen: true
-        )
+        ItemsFixture.item(title, bundle: "test.repair", x: x, sourcePID: 100)
+    }
+
+    @Test("The give-up line names the budget the pass spent, not the turn that ended it")
+    func giveUpMessageNamesBudget() {
+        var pass = BoundaryRepairPass()
+        while pass.takeTurn() {}
+        #expect(pass.giveUpMessage(for: "Battery") == "macOS 27 visible boundary repair gave up after \(BoundaryRepairPass.strandBudget) strands for Battery")
     }
 
     @Test("An attempted strand is not attempted again but still requests another pass")
@@ -89,5 +88,13 @@ struct BoundaryRepairPassTests {
 
         #expect(!pass.needsRetry(in: [hiddenByMacOS]))
         #expect(pass.needsRetry(in: [hiddenByMacOS, stranded]))
+    }
+
+    @Test("A pass takes at most its strand budget of turns")
+    func strandBudget() {
+        var pass = BoundaryRepairPass()
+        let granted = (0 ... BoundaryRepairPass.strandBudget).map { _ in pass.takeTurn() }
+        #expect(granted == Array(repeating: true, count: BoundaryRepairPass.strandBudget) + [false])
+        #expect(pass.turns == BoundaryRepairPass.strandBudget + 1)
     }
 }

@@ -19,14 +19,14 @@ extension HIDEventManager {
             return true
         }
         return Self.thawIconHoverGate.mayArmFromIcon
-            && isMouseInsideMenuBar(appState: appState, screen: screen)
-            && !isMouseInsideNotch(appState: appState, screen: screen)
+            && isMouseInsideMenuBar(screen: screen)
+            && !isMouseInsideNotch(screen: screen)
             && isMouseOnShownThawIcon(appState: appState)
     }
 
     /// Whether the pointer is over Thaw's icon, not the collapsed stand-in left
     /// while the icon is turned off.
-    private func isMouseOnShownThawIcon(appState: AppState) -> Bool {
+    func isMouseOnShownThawIcon(appState: AppState) -> Bool {
         guard let iconWindow = appState.menuBarManager.section(withName: .visible)?.controlItem.window else {
             return false
         }

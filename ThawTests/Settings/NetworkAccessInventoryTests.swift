@@ -22,42 +22,41 @@ struct NetworkAccessInventoryTests {
         "WKWebView",
         "CFStreamCreatePairWithSocket",
         "getaddrinfo",
+        // macOS's speed test tool, which uploads and downloads test data.
+        "networkQuality",
     ]
 
     /// Includes local packages and bundled extensions; excludes standalone ThawCtl, which has no shipping Xcode target.
+    /// ThawUI is outside this repository now: its one fetch, What's New, stays listed on the Privacy pane.
     private static let shippingSourceRoots = [
         "Thaw",
         "targets/MenuBarCaptureService",
         "targets/ThawControls",
         "packages/MenuBarModel/Sources",
         "packages/ThawCapture/Sources",
-        "ThawUI/Sources",
+        // The modules ship inside Thaw too.
+        "packages/ThawModuleKit/Sources",
+        "packages/ThawAutomation/Sources",
+        "packages/ThawTriggers/Sources",
+        "packages/ThawWidgets/Sources",
+        // The Control Center stand-ins.
+        "packages/ThawExtras/Sources",
     ]
 
     /// Repository-relative allowances; the updater wrapper uses Sparkle, but is listed in case it needs a network client.
     private static let allowedFiles: Set<String> = [
         "Thaw/System/Updates.swift",
-        // The What's New fetch, listed on the Privacy pane with its switch.
-        "Thaw/Settings/SettingsPanes/ChangelogView.swift",
     ]
 
     /// Passive route observation, documented separately from outbound requests.
     /// Allow only this token; adding a network client to the sampler still fails.
     private static let localPathMonitors: Set<String> = [
-        "Thaw/Settings/Models/Widgets/StatusIconLiveSampler.swift",
+        "packages/ThawWidgets/Sources/WidgetsCore/StatusIconLiveSampler.swift",
     ]
-
-    private static var repositoryRoot: URL {
-        // ThawTests/Settings/<this file> -> repository root
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
 
     @Test("Only the updater touches the network", arguments: shippingSourceRoots)
     func onlyUpdaterTouchesTheNetwork(sourceRoot: String) throws {
-        let repositoryRoot = Self.repositoryRoot
+        let repositoryRoot = RepositorySource.root
         let root = repositoryRoot.appendingPathComponent(sourceRoot)
 
         // A missing root would otherwise pass with an empty scan.

@@ -3,18 +3,50 @@ included:
   - Thaw
   - packages/ThawCapture
   - packages/ThawCtl
-  - ThawUI
+  - packages/ThawAutomation
+  - packages/ThawModuleKit
+  - packages/ThawTriggers
+  - packages/ThawWidgets
+  - packages/ThawBar
+  - packages/Punkto
+  - packages/ThawAXProvider
+  - packages/ThawConcurrency
+  - targets/ThawControls
+  - packages/ThawExtras
+  - targets/MenuBarCaptureService
 
 excluded:
   - packages/MenuBarModel/.build
   - packages/ThawCapture/.build
   - packages/ThawCtl/.build
-  - ThawUI/.build
+  - packages/ThawAutomation/.build
+  - packages/ThawModuleKit/.build
+  - packages/ThawTriggers/.build
+  - packages/ThawWidgets/.build
+  - packages/ThawBar/.build
+  - packages/Punkto/.build
+  - packages/ThawAXProvider/.build
+  - packages/ThawConcurrency/.build
+  - packages/ThawExtras/.build
+  - packages/Punkto/App/Icon
   - ThawTests
+  - packages/ThawAutomation/Tests
+  - packages/ThawModuleKit/Tests
+  - packages/ThawTriggers/Tests
+  - packages/ThawWidgets/Tests
+  - packages/ThawAXProvider/Tests
   - packages/MenuBarModel/Package.swift
   - packages/ThawCapture/Package.swift
   - packages/ThawCtl/Package.swift
-  - ThawUI/Package.swift
+  - packages/ThawAutomation/Package.swift
+  - packages/ThawModuleKit/Package.swift
+  - packages/ThawTriggers/Package.swift
+  - packages/ThawWidgets/Package.swift
+  - packages/ThawBar/Package.swift
+  - packages/Punkto/Package.swift
+  - packages/ThawAXProvider/Package.swift
+  - packages/ThawConcurrency/Package.swift
+  - packages/ThawExtras/Package.swift
 
 disabled_rules:
   - function_parameter_count
@@ -29,8 +61,8 @@ disabled_rules:
 # The file, function, type, complexity and nesting limits are on, but the
 # violations that predate them are grandfathered in .swiftlint.baseline, so
 # only new ones warn. That file holds these five rules only; every other rule
-# still reports. Regenerate by enabling the five in a scratch config, running
-# `swiftlint lint --write-baseline`, then keeping just these rule ids.
+# still reports. After shrinking a listed file or function, run
+# `sh scripts/update-swiftlint-baseline.sh`; it refuses new or larger entries.
 baseline: .swiftlint.baseline
 
 opt_in_rules:

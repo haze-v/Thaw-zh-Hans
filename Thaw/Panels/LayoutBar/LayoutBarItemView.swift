@@ -15,17 +15,17 @@ import SwiftUI
 
 /// A view that displays an image in a menu bar layout view.
 final class LayoutBarItemView: LayoutBarArrangedView {
-    private enum Metrics {
+    enum Metrics {
         static let minWidth: CGFloat = 14
         static let maxWidth = OverflowFallbackIcon.maximumItemWidth
-        /// A tile drawing an icon instead of the item is icon-sized, however
-        /// wide the item is on the bar.
-        static let fallbackMaxWidth: CGFloat = 32
+        /// A tile drawing an icon instead of the item has one width, however wide the item
+        /// is on the bar, so a narrow item's icon isn't drawn smaller than its neighbours'.
+        static let fallbackWidth: CGFloat = 32
         static let minHeight: CGFloat = 18
-        static let placeholderCornerRadius: CGFloat = 6
-        static let placeholderHorizontalInset: CGFloat = 2
-        static let placeholderVerticalInset: CGFloat = 2
-        static let iconInset: CGFloat = 2
+        static let placeholderCornerRadius = MenuBarItemPlaceholderStyle.cornerRadius
+        static let placeholderHorizontalInset = MenuBarItemPlaceholderStyle.inset
+        static let placeholderVerticalInset = MenuBarItemPlaceholderStyle.inset
+        static let iconInset = MenuBarItemPlaceholderStyle.inset
         static let unresponsiveBadgeWidth: CGFloat = 15
         static let defaultSystemItemHorizontalPadding: CGFloat = 16
     }
@@ -69,7 +69,7 @@ final class LayoutBarItemView: LayoutBarArrangedView {
     /// when the container recycles this view for a refreshed item.
     private(set) var item: MenuBarItem
 
-    private lazy var tooltipController = CustomTooltipController(text: item.displayName, view: self)
+    lazy var tooltipController = CustomTooltipController(text: item.displayName, view: self)
     private var tooltipTrackingArea: NSTrackingArea?
 
     /// Delay hover spotlighting so sweeping across the editor does not strobe the agent with highlight calls.
@@ -86,8 +86,8 @@ final class LayoutBarItemView: LayoutBarArrangedView {
     /// releaseInspectorHolds() releases the hold.
     private var isInspecting = false
 
-    /// A click is mouse-up without a drag, not a distance threshold, because dragging starts on the first pixel.
-    private var isClickCandidate = false
+    /// Hover, press and whether the gesture is still a click; a drag starts past a small threshold.
+    var pointer = LayoutTilePointer()
 
     /// Whether the current gesture has already posted a refusal, so a drag on
     /// an immovable item explains itself once rather than on every pixel.
@@ -132,7 +132,7 @@ final class LayoutBarItemView: LayoutBarArrangedView {
     var isOwnerUnresponsive = false {
         didSet {
             guard isOwnerUnresponsive != oldValue else { return }
-            needsDisplay = true
+            refreshBadgeHelp()
         }
     }
 
@@ -140,9 +140,7 @@ final class LayoutBarItemView: LayoutBarArrangedView {
     var visibilityLimit: LayoutBarVisibilityLimit? {
         didSet {
             guard visibilityLimit != oldValue else { return }
-            toolTip = visibilityLimit?.explanation
-            setAccessibilityHelp(visibilityLimit?.explanation)
-            needsDisplay = true
+            refreshBadgeHelp()
         }
     }
 
@@ -184,7 +182,7 @@ final class LayoutBarItemView: LayoutBarArrangedView {
 
         self.isOwnerUnresponsive = Bridging.isProcessUnresponsive(item.ownerPID)
 
-        let experimentalSystemItemHiding = appState.settings.advanced.enableExperimentalSystemItemHiding
+        let experimentalSystemItemHiding = appState.settings.layout.enableExperimentalSystemItemHiding
         isEnabled = LayoutBarPaddingView.acceptsLayoutDrag(of: item) &&
             item.isMovable(experimentalSystemItemHiding: experimentalSystemItemHiding)
 
@@ -214,7 +212,7 @@ final class LayoutBarItemView: LayoutBarArrangedView {
 
         cachedImage = appState.imageCache.image(for: item.tag)
 
-        let experimentalSystemItemHiding = appState.settings.advanced.enableExperimentalSystemItemHiding
+        let experimentalSystemItemHiding = appState.settings.layout.enableExperimentalSystemItemHiding
         isEnabled = LayoutBarPaddingView.acceptsLayoutDrag(of: item) &&
             item.isMovable(experimentalSystemItemHiding: experimentalSystemItemHiding)
 
@@ -270,7 +268,7 @@ final class LayoutBarItemView: LayoutBarArrangedView {
                 name: String(localized: "Move to \(name.localizedName)")
             ) { [weak appState] in
                 guard let appState else { return false }
-                MenuBarSearchItemActions.move(item, to: name, appState: appState)
+                MenuBarSearchItemActions.move(item, to: name, appState: appState, recordsUndo: true)
                 return true
             }
         })
@@ -306,8 +304,8 @@ final class LayoutBarItemView: LayoutBarArrangedView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private var tooltipDelay: TimeInterval {
-        appState?.settings.advanced.tooltipDelay ?? 0.5
+    var tooltipDelay: TimeInterval {
+        appState?.settings.visibility.tooltipDelay ?? 0.5
     }
 
     private var desiredSystemItemHorizontalPadding: CGFloat {
@@ -335,13 +333,13 @@ final class LayoutBarItemView: LayoutBarArrangedView {
         closeInspector()
         endSpotlight()
         if shouldPreferPlaceholderImage {
-            return placeholderBitmapImage()
+            return bitmapImage()
         }
         // Build on drag start because init does not fire didSet, leaving cachedDrawImage nil until the first update.
         let dragImage = cachedImage.map {
             NSImage(cgImage: $0.cgImage, size: $0.pointSize)
         }
-        return dragImage ?? placeholderBitmapImage()
+        return dragImage ?? bitmapImage()
     }
 
     override func updateTrackingAreas() {
@@ -361,13 +359,13 @@ final class LayoutBarItemView: LayoutBarArrangedView {
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
-        tooltipController.scheduleShow(delay: tooltipDelay)
+        pointerEntered()
         scheduleSpotlight()
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        tooltipController.cancel()
+        pointerExited()
         // Keep the real item lit while its inspector is open, the pointer has
         // to leave this view to reach the popover's controls.
         guard !isInspecting else {
@@ -378,22 +376,21 @@ final class LayoutBarItemView: LayoutBarArrangedView {
 
     /// Claim mouse-down without forwarding to the unused padding responder.
     /// AppKit still sends drag/up to the hit view, regardless of which responder handled down.
-    override func mouseDown(with _: NSEvent) {
+    override func mouseDown(with event: NSEvent) {
         tooltipController.cancel()
         // Focusing on click keeps the keyboard path continuous: having reached
         // a glyph with the pointer, the arrow keys act on that same glyph.
         _ = window?.makeFirstResponder(self)
-        isClickCandidate = true
+        pointerPressed(event)
         didRefuseDrag = false
     }
 
     /// Opens the inspector for a mouse-up that never turned into a drag.
     override func mouseUp(with event: NSEvent) {
         super.mouseUp(with: event)
-        guard isClickCandidate else {
+        guard pointerReleased() else {
             return
         }
-        isClickCandidate = false
         showInspector()
     }
 
@@ -411,10 +408,8 @@ final class LayoutBarItemView: LayoutBarArrangedView {
     /// Asks the platform backend to light up the real item after a short
     /// hover-intent delay. Canceled by endSpotlight().
     private func scheduleSpotlight() {
-        guard let name = spotlightName,
-              let spotlighting = MenuBarPresentationProvider.itemSpotlighting,
-              spotlighting.isSupported
-        else {
+        let spotlighting = MenuBarPresentationProvider.itemSpotlighting
+        guard let name = spotlightName, spotlighting.isSupported else {
             return
         }
         spotlightTask?.cancel()
@@ -438,12 +433,11 @@ final class LayoutBarItemView: LayoutBarArrangedView {
     private func endSpotlight() {
         spotlightTask?.cancel()
         spotlightTask = nil
-        guard isSpotlighted, let name = spotlightName,
-              let spotlighting = MenuBarPresentationProvider.itemSpotlighting
-        else {
+        guard isSpotlighted, let name = spotlightName else {
             return
         }
         isSpotlighted = false
+        let spotlighting = MenuBarPresentationProvider.itemSpotlighting
         Task { await spotlighting.setItemSpotlighted(false, forItemNamed: name) }
     }
 
@@ -583,10 +577,10 @@ final class LayoutBarItemView: LayoutBarArrangedView {
                 }
             }
 
-            let advancedSettings = appState.settings.advanced
+            let layoutSettings = appState.settings.layout
             alwaysUseAppIconObservationTask?.cancel()
             alwaysUseAppIconObservationTask = Task { @MainActor [weak self] in
-                let changes = Observations { advancedSettings.alwaysUseAppIconForMenuBarItems }.removeDuplicates()
+                let changes = Observations { layoutSettings.alwaysUseAppIconForMenuBarItems }.removeDuplicates()
                 for await alwaysUseAppIcon in changes {
                     guard let self else { return }
                     let oldSize = frame.size
@@ -602,7 +596,7 @@ final class LayoutBarItemView: LayoutBarArrangedView {
             // Observe system-item hiding so draggability follows setting changes and corrects init before preferences load.
             systemItemHidingObservationTask?.cancel()
             systemItemHidingObservationTask = Task { @MainActor [weak self] in
-                let changes = Observations { advancedSettings.enableExperimentalSystemItemHiding }.removeDuplicates()
+                let changes = Observations { layoutSettings.enableExperimentalSystemItemHiding }.removeDuplicates()
                 for await enabled in changes {
                     guard let self else { return }
                     self.isEnabled = LayoutBarPaddingView.acceptsLayoutDrag(of: self.item) &&
@@ -663,34 +657,20 @@ final class LayoutBarItemView: LayoutBarArrangedView {
         guard !isDraggingPlaceholder else {
             return
         }
+        drawPointerWash()
         if shouldPreferPlaceholderImage {
             drawOverflowFallback()
         } else if let capturedImage = cachedDrawImage {
             draw(
                 capturedImage,
-                in: capturedImageDrawRect(for: capturedImage),
+                in: bounds.centeredRect(forNaturalSize: capturedImage.size),
                 fraction: isEnabled ? 1.0 : 0.67,
                 templateTint: menuBarForegroundColor
             )
         } else {
             drawPlaceholder()
         }
-        if isOwnerUnresponsive {
-            drawWarningBadge(atLeadingEdge: false)
-        }
-        if visibilityLimit != nil {
-            drawWarningBadge(atLeadingEdge: true)
-        }
-    }
-
-    /// Draws the warning badge into the view's bottom-right corner (bottom-left
-    /// for a visibility limit), scaled to Metrics.unresponsiveBadgeWidth.
-    private func drawWarningBadge(atLeadingEdge: Bool) {
-        let badge = NSImage.warning
-        let badgeWidth = Metrics.unresponsiveBadgeWidth
-        let badgeSize = CGSize(width: badgeWidth, height: badge.size.height * (badgeWidth / badge.size.width))
-        let originX = atLeadingEdge ? bounds.minX : bounds.maxX - badgeSize.width
-        badge.draw(in: CGRect(x: originX, y: bounds.minY, width: badgeSize.width, height: badgeSize.height))
+        drawBadges()
     }
 
     private var shouldPreferPlaceholderImage: Bool {
@@ -732,7 +712,8 @@ final class LayoutBarItemView: LayoutBarArrangedView {
         let iconRect = Self.overflowFallbackDrawRect(
             for: item,
             imageSize: icon.size,
-            bounds: bounds
+            bounds: bounds,
+            isChosenIcon: MenuBarItemIconChoices.shared.hasChoice(for: item)
         )
         guard !iconRect.isEmpty else { return }
         draw(
@@ -740,39 +721,6 @@ final class LayoutBarItemView: LayoutBarArrangedView {
             in: iconRect,
             fraction: isEnabled ? 1.0 : 0.5,
             templateTint: menuBarForegroundColor
-        )
-    }
-
-    /// App icons fill the available square, but Thaw's own control-item image and its
-    /// stand-ins' symbols must match the native size their real status items draw at.
-    static func overflowFallbackDrawRect(
-        for item: MenuBarItem,
-        imageSize: CGSize,
-        bounds: CGRect
-    ) -> CGRect {
-        guard bounds.width > 0, bounds.height > 0 else { return .zero }
-
-        if item.tag.matchesVisibleControlItem || ThawExtraGlyph.isStandIn(item.tag), imageSize.width > 0, imageSize.height > 0 {
-            let scale = min(
-                1,
-                bounds.width / imageSize.width,
-                bounds.height / imageSize.height
-            )
-            let size = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
-            return CGRect(
-                x: bounds.midX - (size.width / 2),
-                y: bounds.midY - (size.height / 2),
-                width: size.width,
-                height: size.height
-            )
-        }
-
-        let side = min(bounds.width, bounds.height)
-        return CGRect(
-            x: bounds.midX - (side / 2),
-            y: bounds.midY - (side / 2),
-            width: side,
-            height: side
         )
     }
 
@@ -827,13 +775,13 @@ final class LayoutBarItemView: LayoutBarArrangedView {
             if let tileCapture {
                 let image = NSImage(cgImage: tileCapture.cgImage, size: tileCapture.pointSize)
                 image.draw(
-                    in: capturedImageDrawRect(imageSize: image.size, in: bounds),
+                    in: bounds.centeredRect(forNaturalSize: image.size),
                     from: .zero,
                     operation: .sourceOver,
                     fraction: 1
                 )
             } else if let fallbackIcon {
-                let rect = overflowFallbackDrawRect(for: item, imageSize: fallbackIcon.size, bounds: bounds)
+                let rect = overflowFallbackDrawRect(for: item, imageSize: fallbackIcon.size, bounds: bounds, isChosenIcon: MenuBarItemIconChoices.shared.hasChoice(for: item))
                 let drawn = fallbackIcon.isTemplate
                     ? fallbackIcon.tinted(with: menuBarForegroundColor(appState: appState))
                     : fallbackIcon
@@ -856,9 +804,8 @@ final class LayoutBarItemView: LayoutBarArrangedView {
     override func mouseDragged(with event: NSEvent) {
         super.mouseDragged(with: event)
         tooltipController.cancel()
-        // Any movement disqualifies the gesture from being a click, including
-        // the movement that ends in one of the refusals below.
-        isClickCandidate = false
+        // A wobble stays a click; past the threshold the gesture is a drag, including one refused below.
+        guard pointerDragged(event) else { return }
 
         guard isEnabled else {
             refuseDrag(LayoutBarFeedbackCenter.itemNotMovable(itemName: item.displayName))
@@ -907,7 +854,7 @@ final class LayoutBarItemView: LayoutBarArrangedView {
             return CGSize(width: width + additionalHorizontalPadding, height: height)
         }
 
-        let width = item.bounds.width.clamped(to: Metrics.minWidth ... Metrics.fallbackMaxWidth)
+        let width = Metrics.fallbackWidth
         let height = max(item.bounds.height, Metrics.minHeight)
         return CGSize(width: width, height: height)
     }
@@ -934,28 +881,6 @@ final class LayoutBarItemView: LayoutBarArrangedView {
         return max(0, desiredPadding - capturedPadding)
     }
 
-    /// Centers a capture at its natural size inside the padded tile instead of
-    /// stretching the glyph and its existing transparent margins edge-to-edge.
-    private func capturedImageDrawRect(for image: NSImage) -> CGRect {
-        Self.capturedImageDrawRect(imageSize: image.size, in: bounds)
-    }
-
-    private static func capturedImageDrawRect(imageSize: CGSize, in bounds: CGRect) -> CGRect {
-        guard imageSize.width > 0, imageSize.height > 0 else { return bounds }
-        let scale = min(
-            1,
-            bounds.width / imageSize.width,
-            bounds.height / imageSize.height
-        )
-        let size = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
-        return CGRect(
-            x: bounds.midX - (size.width / 2),
-            y: bounds.midY - (size.height / 2),
-            width: size.width,
-            height: size.height
-        )
-    }
-
     /// The picture for a tile with no capture, such as an app Native hiding keeps off the bar:
     /// Thaw's chosen icon for its own item, else the app's icon, else the generic menu bar glyph.
     static func makePlaceholderImage(for item: MenuBarItem, appState: AppState) -> NSImage? {
@@ -963,6 +888,21 @@ final class LayoutBarItemView: LayoutBarArrangedView {
     }
 
     private func drawPlaceholder() {
+        let bare = Self.drawsBareModuleGlyph(for: item)
+        guard let image = resolvedPlaceholderImage(), let iconRect = bare ? Self.bareGlyphRect(for: image.size, in: bounds) : Self.drawPlaceholderBox(in: bounds) else {
+            return
+        }
+        draw(
+            image,
+            in: iconRect,
+            fraction: bare ? Self.bareGlyphFraction(isEnabled: isEnabled) : LayoutBarCaptureInk.placeholderFraction(isEnabled: isEnabled, isTemplate: image.isTemplate),
+            templateTint: bare || item.tag.matchesVisibleControlItem ? menuBarForegroundColor : .secondaryLabelColor
+        )
+    }
+
+    /// Draws the grey box Layout shows for a tile with no picture, and returns the
+    /// square its icon goes in, or nil when the box is too small to hold one.
+    static func drawPlaceholderBox(in bounds: CGRect) -> CGRect? {
         let placeholderRect = bounds.insetBy(
             dx: Metrics.placeholderHorizontalInset,
             dy: Metrics.placeholderVerticalInset
@@ -972,16 +912,12 @@ final class LayoutBarItemView: LayoutBarArrangedView {
             xRadius: Metrics.placeholderCornerRadius,
             yRadius: Metrics.placeholderCornerRadius
         )
-        NSColor.quaternaryLabelColor.withAlphaComponent(0.35).setFill()
+        NSColor.quaternaryLabelColor.withAlphaComponent(MenuBarItemPlaceholderStyle.fillOpacity).setFill()
         backgroundPath.fill()
 
-        NSColor.separatorColor.withAlphaComponent(0.6).setStroke()
+        NSColor.separatorColor.withAlphaComponent(MenuBarItemPlaceholderStyle.borderOpacity).setStroke()
         backgroundPath.lineWidth = 1
         backgroundPath.stroke()
-
-        guard let image = resolvedPlaceholderImage() else {
-            return
-        }
 
         let iconBounds = placeholderRect.insetBy(
             dx: Metrics.iconInset,
@@ -989,21 +925,14 @@ final class LayoutBarItemView: LayoutBarArrangedView {
         )
         let iconSide = min(iconBounds.width, iconBounds.height)
         guard iconSide > 0 else {
-            return
+            return nil
         }
 
-        let iconRect = CGRect(
+        return CGRect(
             x: placeholderRect.midX - (iconSide / 2),
             y: placeholderRect.midY - (iconSide / 2),
             width: iconSide,
             height: iconSide
-        )
-
-        draw(
-            image,
-            in: iconRect,
-            fraction: LayoutBarCaptureInk.placeholderFraction(isEnabled: isEnabled, isTemplate: image.isTemplate),
-            templateTint: item.tag.matchesVisibleControlItem ? menuBarForegroundColor : .secondaryLabelColor
         )
     }
 
@@ -1044,16 +973,6 @@ final class LayoutBarItemView: LayoutBarArrangedView {
         return placeholderImage
     }
 
-    private func placeholderBitmapImage() -> NSImage? {
-        guard let rep = bitmapImageRepForCachingDisplay(in: bounds) else {
-            return nil
-        }
-        cacheDisplay(in: bounds, to: rep)
-        let image = NSImage(size: bounds.size)
-        image.addRepresentation(rep)
-        return image
-    }
-
     /// The Layout selection highlight sits on the layer behind the glyph and follows each redraw.
     override func viewWillDraw() {
         super.viewWillDraw()
@@ -1087,19 +1006,4 @@ extension LayoutBarItemView: NSPopoverDelegate {
 
 extension NSPasteboard.PasteboardType {
     static let layoutBarItem = Self("\(Constants.bundleIdentifier).layout-bar-item")
-}
-
-private extension NSImage {
-    /// Resolves a template image into a concrete color for direct AppKit
-    /// drawing, matching the automatic tinting performed by an NSStatusItem.
-    func tinted(with color: NSColor) -> NSImage {
-        let tinted = NSImage(size: size, flipped: false) { bounds in
-            self.draw(in: bounds)
-            color.setFill()
-            bounds.fill(using: .sourceIn)
-            return true
-        }
-        tinted.isTemplate = false
-        return tinted
-    }
 }

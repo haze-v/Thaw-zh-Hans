@@ -54,21 +54,17 @@ final class HIDEventManager {
     /// Counts mouse-moved events for the throttle, without a lock on the hottest input path.
     private nonisolated let mouseMovedThrottleCounter = Atomic<Int>(0)
 
-    /// Timestamp of the last forwarded app menu click, used to debounce
-    /// duplicate events from a single physical interaction.
-    var lastAppMenuClickTime: CFAbsoluteTime = 0
-
     /// Keeps the Combine subscriptions set up in configureCancellables() alive.
     var cancellables = Set<AnyCancellable>()
 
     /// Task observing GeneralSettings.showOnHover,
-    /// AdvancedSettings.showMenuBarTooltips and
+    /// VisibilitySettings.showMenuBarTooltips and
     /// DisplaySettingsManager.configurations, which are all @Observable.
     var hoverSettingsObservationTask: Task<Void, Never>?
 
-    /// Timer that periodically checks whether the event tap is still
-    /// valid and attempts to recreate it if the Mach port was invalidated.
-    var healthCheckTimer: Timer?
+    /// The periodic check that the event tap is still valid, recreating it
+    /// if the Mach port was invalidated. Paused while the displays sleep.
+    var healthCheck: AnyCancellable?
 
     /// The currently pending show-on-hover delay task.
     var hoverTask: Task<Void, any Error>?
@@ -115,7 +111,7 @@ final class HIDEventManager {
 
     /// The temporary protected region around the first click that revealed
     /// hidden items. Clicks inside this region are intercepted until the
-    /// system double-click window expires.
+    /// click pairing window expires.
     var showOnClickGuardRegion: CGRect?
 
     /// The display hosting the current protected region.
@@ -135,10 +131,8 @@ final class HIDEventManager {
     /// Performs the pending hidden-section reveal once the window closes.
     var pendingMenuBarClickTask: Task<Void, Never>?
 
-    /// The pending smart-rehide task armed by a click outside the menu bar,
-    /// tracked so a later reveal can cancel it before it hides the section the
-    /// user just brought back.
-    var smartRehideTask: Task<Void, Never>?
+    /// Captured at setup; a later reveal tells it to drop a pending outside-click rehide.
+    var rehideController: RehideController?
 
     var guardMouseUpState: GuardMouseUpState = .idle
 
@@ -247,7 +241,7 @@ final class HIDEventManager {
         // populated the menu bar window list). The downstream hit-testing in
         // isMouseInsideMenuBar() / isMouseInsideEmptyMenuBarSpace() handles the
         // case where the menu bar is genuinely absent (fullscreen app, etc.).
-        guard let screen = NSScreen.screenWithMouse ?? NSScreen.main ?? bestScreen(appState: appState) else {
+        guard let screen = NSScreen.screenWithMouseOrMain ?? NSScreen.screenWithActiveMenuBar else {
             return
         }
         // Cancel any pending secondary-context-menu task on every mouse-down so
@@ -259,7 +253,7 @@ final class HIDEventManager {
         case .leftMouseDown:
             receiveLeftMouseDown(event, appState: appState, screen: screen)
         case .rightMouseDown:
-            receiveRightMouseDown(appState: appState, screen: screen)
+            receiveRightMouseDown(event, appState: appState, screen: screen)
         default:
             // Not a press we subscribed to; nothing below applies.
             return
@@ -296,7 +290,7 @@ final class HIDEventManager {
         }
         // A click on the app menu area belongs to the app menu, so it must not
         // trigger show-on-click or smart rehide.
-        guard !handleApplicationMenuClickThrough(appState: appState, screen: screen) else {
+        guard !handleApplicationMenuClickThrough(screen: screen) else {
             return
         }
         handleShowOnClick(
@@ -328,13 +322,13 @@ final class HIDEventManager {
 
     /// The right-press pipeline: the control item claims the press first, and
     /// only otherwise does the empty-space context menu get a chance.
-    private func receiveRightMouseDown(appState: AppState, screen: NSScreen) {
+    private func receiveRightMouseDown(_ event: NSEvent, appState: AppState, screen: NSScreen) {
         pendingControlItemContextMenu = nil
         let clickLocation = NSEvent.mouseLocation
         guard !armControlItemContextMenu(appState: appState, clickLocation: clickLocation) else {
             return
         }
-        handleSecondaryContextMenu(appState: appState, screen: screen)
+        handleSecondaryContextMenu(appState: appState, screen: screen, modifierFlags: event.modifierFlags)
     }
 
     /// Watches for the left button coming back up, which ends any item drag and
@@ -367,12 +361,8 @@ final class HIDEventManager {
     private(set) lazy var mouseDraggedMonitor = EventMonitor.universal(
         for: .leftMouseDragged
     ) { [weak self] event in
-        if let self, isEnabled, let appState, let screen = bestScreen(appState: appState) {
-            handleMenuBarItemDragStart(
-                with: event,
-                appState: appState,
-                screen: screen
-            )
+        if let self, isEnabled, Self.dragMayMoveItem(modifiers: event.modifierFlags, isDragging: isDraggingMenuBarItem), let appState, NSScreen.activeMenuBarScreenOrMain != nil {
+            handleMenuBarItemDragStart(with: event, appState: appState)
         }
         return event
     }
@@ -398,7 +388,7 @@ final class HIDEventManager {
         }
 
         if let appState {
-            guard let screen = NSScreen.screenWithMouse ?? NSScreen.main else {
+            guard let screen = NSScreen.screenWithMouseOrMain else {
                 return event
             }
             let screenID = screen.displayID
@@ -410,7 +400,7 @@ final class HIDEventManager {
 
             activeDisplayWatcher?.check(throttled: true)
 
-            if isMouseInsideMenuBar(appState: appState, screen: screen),
+            if isMouseInsideMenuBar(screen: screen),
                let mouseLocation = MouseHelpers.locationCoreGraphics
             {
                 pointerAXCache.refreshForeignWidget(at: mouseLocation)
@@ -427,7 +417,7 @@ final class HIDEventManager {
     private(set) lazy var scrollWheelMonitor = EventMonitor.universal(
         for: .scrollWheel
     ) { [weak self] event in
-        if let self, isEnabled, let appState, let screen = bestScreen(appState: appState) {
+        if let self, isEnabled, configuration.showOnScroll, let appState, let screen = NSScreen.activeMenuBarScreenOrMain {
             handleShowOnScroll(with: event, appState: appState, screen: screen)
         }
         return event
@@ -501,21 +491,9 @@ final class HIDEventManager {
         return nil
     }
 
-    /// Active tap that replaces a Clock click while the kit's restriction
-    /// is held. The native click cannot open Notification Center in that state,
-    /// so the tap consumes the physical pair and replays the activation after
-    /// the section controller has temporarily released only the assertion.
+    /// Opened on first need, so a Native setup never opens a Clock tap.
     @ObservationIgnored
-    private(set) lazy var clockActivationTap = EventTap(
-        label: "clockActivationTap",
-        types: [.leftMouseDown, .leftMouseUp, .leftMouseDragged],
-        location: .sessionEventTap,
-        placement: .headInsertEventTap,
-        option: .defaultTap
-    ) { [weak self] _, event in
-        guard let self else { return event }
-        return handleClockActivation(event)
-    }
+    var openedClockActivationTap: EventTap?
 
     /// Watches the system's "Show Notification Center" keyboard shortcut.
     ///
@@ -556,6 +534,7 @@ final class HIDEventManager {
         self.activeDisplayWatcher = activeDisplayWatcher
         configuration = appState.settings
         menuOpenMonitor = appState.itemManager.menuOpenMonitor
+        rehideController = appState.menuBarManager.rehideController
         onScreenItems = appState.itemManager.onScreenItemSnapshot
         startAll()
         synchronizeClockActivationTap()
@@ -578,8 +557,8 @@ final class HIDEventManager {
     /// bridged.
     ///
     /// The tap that does the bridging is an active session-level tap on every
-    /// left press, so it is only worth installing when a real section engine
-    /// is behind the controller. The stand-in controller answers false for
+    /// left press, so it is only installed when a real section engine is behind the
+    /// controller and Native hiding is off. The stand-in controller answers false for
     /// MenuBarSectionControlling.shouldBridgeClockActivation forever, so
     /// with it the tap would only ever pass events straight through. The
     /// engine's own answer still swings with the assertion state at runtime;
@@ -587,7 +566,7 @@ final class HIDEventManager {
     /// learn of an assertion being acquired quickly enough to bring the tap
     /// up before the click that needs it.
     private var canBridgeClockActivation: Bool {
-        appState?.menuBarManager.sectionController.isOperational ?? false
+        appState.map { ClockBridgeAvailability.isPossible(engineIsOperational: $0.menuBarManager.sectionController.isOperational, nativeHidingActive: $0.menuBarManager.nativeAppHidingExperiment.isActive) } ?? false
     }
 
     /// Brings the Clock activation tap in line with whether bridging is
@@ -601,23 +580,23 @@ final class HIDEventManager {
             if clockActivationTap.ensureValid(), !clockActivationTap.isEnabled {
                 clockActivationTap.start()
             }
-        } else if clockActivationTap.isEnabled {
-            clockActivationTap.stop()
+        } else if let openedClockActivationTap, openedClockActivationTap.isEnabled {
+            openedClockActivationTap.stop()
         }
     }
 
     /// Brings the notification-center hotkey tap in line with whether bridging
     /// is possible at all, mirroring synchronizeClockActivationTap().
     ///
-    /// A disabled shortcut leaves the tap down. Otherwise it handles the
-    /// configured chord, including the system's default Fn-N.
+    /// The shortcut is read only while bridging is possible, since each read
+    /// syncs the system's preferences. A disabled shortcut leaves the tap down.
     func synchronizeNotificationCenterHotkeyTap() {
-        let hotkeys = SystemNotificationCenterHotkey.shortcuts()
-        if hotkeys != notificationCenterHotkeys {
-            Self.diagLog.info("Notification Center shortcut bindings updated: \(hotkeys.count) enabled")
+        let canBridge = canBridgeClockActivation
+        if canBridge {
+            updateNotificationCenterHotkeys(SystemNotificationCenterHotkey.shortcuts())
         }
-        notificationCenterHotkeys = hotkeys
-        if (canBridgeClockActivation && !hotkeys.isEmpty) || notificationCenterInput.hasHeldKeys {
+        let hasHotkeys = !notificationCenterHotkeys.isEmpty
+        if ClockBridgeAvailability.wantsHotkeyTap(canBridge: canBridge, hasHotkeys: hasHotkeys, hasHeldKeys: notificationCenterInput.hasHeldKeys) {
             if notificationCenterHotkeyTap.ensureValid(), !notificationCenterHotkeyTap.isEnabled {
                 notificationCenterHotkeyTap.start()
             }
@@ -723,7 +702,7 @@ final class HIDEventManager {
     }
 
     isolated deinit {
-        healthCheckTimer?.invalidate()
+        healthCheck?.cancel()
         notificationCenterActivation.cancel()
         hoverSettingsObservationTask?.cancel()
     }

@@ -147,13 +147,13 @@ public extension ScreenCapture {
     ///
     /// Cropping AX point-space bounds with a pixel-backed frame (or multiplying
     /// that frame by pointPixelScale again) vertically half-slices every glyph.
+    /// Only the width tells the units apart: the strip spans the display, and bars can be 45 pt or taller.
     static func windowFrameAppearsPixelBacked(
         _ windowFrame: CGRect,
         displayFrame: CGRect
     ) -> Bool {
         guard displayFrame.width > 0 else { return false }
-        return windowFrame.height > 40
-            || windowFrame.width > displayFrame.width * 1.5
+        return windowFrame.width > displayFrame.width * 1.5
     }
 
     /// Pixel size to request from ScreenCaptureKit for the hosting window.
@@ -395,14 +395,11 @@ public extension ScreenCapture {
     /// - Parameter displayID: The display whose menu bar band to capture.
     /// - Returns: The strip capture, or nil on failure.
     static func captureMenuBarDisplayStripAsync(
-        displayID: CGDirectDisplayID,
-        preferInProcess: Bool = false
+        displayID: CGDirectDisplayID
     ) async -> MenuBarHostingCapture? {
         guard let visibilityGeneration = captureUITicket(), !Task.isCancelled else { return nil }
         // No in-process retry: a stream here would outlive the helper's recycling.
-        // preferInProcess is for the reveal mask, which must answer in
-        // milliseconds; the helper's round trip shows as a slow Notification Center.
-        if routesThroughCaptureService, !preferInProcess {
+        if routesThroughCaptureService {
             return await MenuBarCaptureServiceClient.shared.captureMenuBarDisplayStrip(
                 displayID: displayID,
                 visibilityGeneration: visibilityGeneration
@@ -564,15 +561,15 @@ public extension ScreenCapture {
         // SkyLight first: it takes the window's own contents, where SCK shreds
         // off-screen Liquid Glass into columns.
         if let skyLightImage = Bridging.captureWindowsImage(
-            windowIDs: [window.windowID],
-            options: [.boundsIgnoreFraming, .bestResolution]
-        ),
-            let normalized = normalizedHostingCapture(
-                image: skyLightImage,
-                windowFrame: window.frame,
-                displayFrame: displayFrame,
-                reportedScale: reportedScale
-            )
+               windowIDs: [window.windowID],
+               options: [.boundsIgnoreFraming, .bestResolution]
+           ),
+           let normalized = normalizedHostingCapture(
+               image: skyLightImage,
+               windowFrame: window.frame,
+               displayFrame: displayFrame,
+               reportedScale: reportedScale
+           )
         {
             diagLog.debug(
                 "captureMenuBarHostingWindowAsync: SkyLight took wid=\(window.windowID) " +

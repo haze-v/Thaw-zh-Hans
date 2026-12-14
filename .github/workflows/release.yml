@@ -137,7 +137,7 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    uses: thaw-app/org-ci/.github/workflows/build-macos-app.yml@369e3b50e278dc7799513209c6ddc8ec758d884b
+    uses: thaw-app/org-ci/.github/workflows/build-macos-app.yml@d57f5f99c6641bbe12e87a54898356000d94f904
     with:
       ref: refs/tags/${{ needs.meta.outputs.tag }}
       version: ${{ needs.meta.outputs.tag }}
@@ -168,7 +168,8 @@ jobs:
     permissions:
       contents: write
       id-token: write
-    uses: thaw-app/org-ci/.github/workflows/release-macos-app.yml@369e3b50e278dc7799513209c6ddc8ec758d884b
+    # The org-ci revision with release-app-client-id.
+    uses: thaw-app/org-ci/.github/workflows/release-macos-app.yml@841f46f04c3f971b1250dda1f181701aa37c0575
     with:
       tag: ${{ needs.meta.outputs.tag }}
       channel: ${{ needs.meta.outputs.channel }}
@@ -198,6 +199,8 @@ jobs:
       appcast-repository: thaw-app/updates
       appcast-branch: gh-pages
       appcast-url: https://thaw-app.github.io/updates/appcast.xml
+      # The thaw-release App writes to thaw-app/updates; unset, UPDATES_GITHUB_TOKEN does.
+      release-app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
       # org-ci runs the script with a fixed environment, so the choice is which script to run.
       appcast-script: ${{ inputs.staged_rollout && '.github/actions/prepare-appcasts/prepare_appcasts.py' || '.github/actions/prepare-appcasts/prepare_appcasts_unstaged.py' }}
       # Keep historical 1.x entries and the 2.x line, never 3.x or newer; the

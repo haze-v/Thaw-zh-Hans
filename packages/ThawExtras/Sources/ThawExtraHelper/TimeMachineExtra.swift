@@ -229,25 +229,11 @@ final class TimeMachineExtra: NSObject {
 
     // MARK: tmutil
 
-    /// Runs `tmutil status` off the main thread. A failure reads as idle.
+    /// How long tmutil gets to answer. A hung one would otherwise stop status checks for good.
+    static let statusTimeout = Duration.seconds(5)
+
+    /// Runs `tmutil status` off the main thread. A failure, or no answer in time, reads as idle.
     private static nonisolated func readStatus() async -> String {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                let process = Process()
-                process.executableURL = URL(filePath: "/usr/bin/tmutil")
-                process.arguments = ["status"]
-                let pipe = Pipe()
-                process.standardOutput = pipe
-                process.standardError = FileHandle.nullDevice
-                do {
-                    try process.run()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    continuation.resume(returning: String(bytes: data, encoding: .utf8) ?? "")
-                } catch {
-                    continuation.resume(returning: "")
-                }
-            }
-        }
+        await CommandOutput.output(of: URL(filePath: "/usr/bin/tmutil"), arguments: ["status"], timeout: statusTimeout)
     }
 }

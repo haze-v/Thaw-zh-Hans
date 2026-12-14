@@ -1,0 +1,1 @@
+../../../../../../../Thaw/MenuBar/Backends/MenuBarModuleDirectoryProvider.swift

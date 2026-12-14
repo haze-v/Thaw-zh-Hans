@@ -27,8 +27,6 @@ public struct AXItemObservation: Codable, Sendable, Equatable {
     public var accessibilityDescription: String?
     /// AXTitle.
     public var title: String?
-    /// AXHelp.
-    public var help: String?
     /// The item's frame in screen coordinates.
     public var frame: CGRect
     /// Whether the element is MenuBarAgent's overflow chevron, not a real item.
@@ -48,7 +46,6 @@ public struct AXItemObservation: Codable, Sendable, Equatable {
         identifier: String?,
         accessibilityDescription: String?,
         title: String?,
-        help: String?,
         frame: CGRect,
         isOverflowControl: Bool,
         childIdentifier: String? = nil,
@@ -60,7 +57,6 @@ public struct AXItemObservation: Codable, Sendable, Equatable {
         self.identifier = identifier
         self.accessibilityDescription = accessibilityDescription
         self.title = title
-        self.help = help
         self.frame = frame
         self.isOverflowControl = isOverflowControl
         self.childIdentifier = childIdentifier
@@ -99,7 +95,12 @@ public struct AXEnumerateRequest: Codable, Sendable, Equatable {
 /// relaunch. The helper and the app share this rule so the nested-child
 /// fallback the helper reads agrees with the in-process walk.
 public func isStableAXIdentifier(_ identifier: String) -> Bool {
-    !identifier.contains(/^_NS:\d+$/)
+    !identifier.hasPrefix("_NS:") || !identifier.contains(AppKitPlaceholder.pattern)
+}
+
+/// Built once: a regex literal is parsed again on every evaluation, and the walk checks every child.
+private enum AppKitPlaceholder {
+    static nonisolated(unsafe) let pattern = /^_NS:\d+$/
 }
 
 /// The helper's reply.

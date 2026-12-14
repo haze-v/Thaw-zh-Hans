@@ -117,9 +117,26 @@ struct ProfileLayoutDiffTests {
         profile.tempShowInterval = 99
         let changes = ProfileLayoutDiff.settingChanges(current: GeneralSettingsSnapshot.defaults, profile: profile)
         #expect(changes.map(\.key) == ["showOnHover", "tempShowInterval"])
-        #expect(changes.map(\.label) == ["Show on hover", "Temp show interval"])
+        #expect(changes.map(\.label) == ["Show on hover", "Keep opened items in the menu bar for"])
         #expect(changes.first?.id == "showOnHover")
         #expect(ProfileLayoutDiff.settingChanges(current: profile, profile: profile).isEmpty)
+    }
+
+    @Test("Settings stored under Ice-era keys get their Thaw names")
+    func iceEraKeysAreLabelled() {
+        var profile = GeneralSettingsSnapshot.defaults
+        profile.showThawIcon.toggle()
+        profile.thawIcon = ControlItemImageSet(name: .custom, image: .data(Data([1])))
+        profile.lastCustomThawIcon = profile.thawIcon
+        profile.customThawIconIsTemplate.toggle()
+        profile.useThawBar.toggle()
+        profile.useThawBarOnlyOnNotchedDisplay.toggle()
+        profile.thawBarLocation = profile.thawBarLocation == .mousePointer ? .dynamic : .mousePointer
+        profile.thawBarLocationOnHotkey.toggle()
+        let labels = ProfileLayoutDiff.settingChanges(current: GeneralSettingsSnapshot.defaults, profile: profile).map(\.label)
+        #expect(labels.count == 8)
+        #expect(labels.allSatisfy { !$0.localizedCaseInsensitiveContains("ice") }, "\(labels)")
+        #expect(labels.contains("Show the Thaw icon"))
     }
 
     @Test("A field only one side has counts as a change, and non-objects compare as nothing")
@@ -141,6 +158,15 @@ struct ProfileLayoutDiffTests {
         let split = ProfilePreviewModel.split("ns:a:b")
         #expect(split.namespace == "ns")
         #expect(split.title == "a:b")
+    }
+
+    @Test("A saved item not in the bar shows a system symbol or app icon, and nothing for an unknown app")
+    func savedItemIcons() {
+        let wifi = ProfilePreviewModel.savedItemIcon(for: "com.apple.MenuBarAgent:com.apple.menuextra.wifi")
+        #expect(wifi?.isTemplate == true)
+        #expect(ProfilePreviewModel.savedItemIcon(for: "com.apple.finder:Item-0") != nil)
+        #expect(ProfilePreviewModel.savedItemIcon(for: "com.example.not-installed:Item-0") == nil)
+        #expect(ProfilePreviewModel.savedItemIcon(for: "explorer.exe:Item-0") == nil)
     }
 }
 

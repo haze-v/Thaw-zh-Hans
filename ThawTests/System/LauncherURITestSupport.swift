@@ -5,9 +5,11 @@
 //  Copyright (Thaw) © 2026 Toni Förster
 //  Licensed under the GNU GPLv3
 
-import Foundation
+import AppKit
+import MenuBarModel
 import Testing
 @testable import Thaw
+import ThawUI
 
 /// Parent of every suite that swaps the response delivery hooks, so none of
 /// them runs while another has its own capture installed.
@@ -69,10 +71,12 @@ final class FakeLauncherEnvironment {
     var items = [LauncherURIPayload.Item]()
     var profiles = [ProfileMetadata]()
     var activeProfileID: UUID?
+    var profilesOn = true
     var activationOutcome = MenuBarItemActivationOutcome.completed(reactionObserved: true)
     /// Whether the layout half ran; nil makes the apply throw.
     var applyLayoutRan: Bool? = true
     var moveOutcome: (LayoutBatchMove) -> LayoutBatchMoveOutcome = { _ in .refused(.moveRefused) }
+    var thawBar = PartnerItemsEnvironment(source: { _ in FakeThawBarSource() }, display: { _ in 1 }, callbackApp: { _, _ in nil })
 
     private(set) var itemReads = 0
     private(set) var profileReads = 0
@@ -104,6 +108,7 @@ final class FakeLauncherEnvironment {
                 return self.profiles
             },
             activeProfileID: { self.activeProfileID },
+            profilesOn: { self.profilesOn },
             activateItem: { identifier in
                 self.activatedIdentifiers.append(identifier)
                 return self.activationOutcome
@@ -116,7 +121,8 @@ final class FakeLauncherEnvironment {
             moveItems: { command in
                 self.moves.append(command)
                 return self.moveOutcome(command)
-            }
+            },
+            thawBar: thawBar
         )
     }
 
@@ -139,5 +145,55 @@ final class FakeLauncherEnvironment {
             await SettingsURIHandler.handleLauncherRequest(request, sender: SettingsURISender(bundleIdentifier: "com.example.launcher", teamIdentifier: nil, codeHash: nil), environment: environment)
         }
         return capture
+    }
+}
+
+/// A Thaw Bar source whose entries and pictures the test sets, recording what it is asked to open.
+@MainActor
+final class FakeThawBarSource: ThawBarSource {
+    struct Open: Equatable {
+        let id: String
+        let button: CGMouseButton
+        let display: CGDirectDisplayID
+    }
+
+    var listed = [ThawBarEntry]()
+    var pictures = [String: MenuBarItemDisplayImage]()
+    var hasFoundItems = true
+    var canShowPictures = true
+    var opens = true
+    private(set) var opened = [Open]()
+
+    init(_ items: [MenuBarItem] = []) {
+        listed = items.map(ThawBarEntry.init)
+    }
+
+    func entries(on _: CGDirectDisplayID) -> [ThawBarEntry] {
+        listed
+    }
+
+    func picture(for entry: ThawBarEntry) -> MenuBarItemDisplayImage? {
+        pictures[entry.id]
+    }
+
+    func open(_ entry: ThawBarEntry, with button: CGMouseButton, on display: CGDirectDisplayID) async -> Bool {
+        opened.append(Open(id: entry.id, button: button, display: display))
+        return opens
+    }
+
+    func menu(for _: ThawBarEntry) -> NSMenu? {
+        nil
+    }
+
+    func name(for entry: ThawBarEntry) -> String {
+        entry.item.title ?? entry.id
+    }
+
+    var emptyState: ThawBarEmptyState? {
+        nil
+    }
+
+    var failureAction: ThawBarAction? {
+        nil
     }
 }

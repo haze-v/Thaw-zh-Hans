@@ -14,7 +14,7 @@ import SwiftUI
 /// Model for the app's General settings.
 @MainActor
 @Observable
-final class GeneralSettings {
+final class GeneralSettings: SettingsURIHandling {
     @ObservationIgnored
     private let diagLog = DiagLog(category: "GeneralSettings")
     /// A Boolean value that indicates whether the Thaw icon
@@ -35,8 +35,7 @@ final class GeneralSettings {
                 lastCustomThawIcon = thawIcon
             }
             do {
-                let data = try encoder.encode(thawIcon)
-                Defaults.set(data, forKey: .thawIcon)
+                try Defaults.setEncoded(thawIcon, forKey: .thawIcon)
             } catch {
                 diagLog.error("Error encoding \(Constants.displayName) icon: \(error)")
                 thawIconPersistenceError = error
@@ -74,6 +73,8 @@ final class GeneralSettings {
     /// disables the features themselves or discards their configuration.
     var simpleMode = Defaults.DefaultValue.simpleMode {
         didSet {
+            // Every load too, since a change from the welcome or the settings process reaches no Settings window.
+            appState?.navigationState.isSimpleModeSettings = simpleMode
             guard oldValue != simpleMode else { return }
             Defaults.set(simpleMode, forKey: .simpleMode)
         }
@@ -88,12 +89,11 @@ final class GeneralSettings {
         }
     }
 
-    /// A Boolean value that indicates whether the settings window draws its
-    /// panes on pure black, for OLED displays.
-    var blackSettingsBackground = Defaults.DefaultValue.blackSettingsBackground {
+    /// System, Light, Dark or Black for Thaw's own windows.
+    var settingsAppearance = SettingsAppearance.system {
         didSet {
-            guard oldValue != blackSettingsBackground else { return }
-            Defaults.set(blackSettingsBackground, forKey: .blackSettingsBackground)
+            guard oldValue != settingsAppearance else { return }
+            Defaults.set(settingsAppearance.rawValue, forKey: .settingsAppearance)
         }
     }
 
@@ -106,158 +106,43 @@ final class GeneralSettings {
         }
     }
 
-    /// A Boolean value that indicates whether the Thaw Bar is pinned in
-    /// place instead of being draggable by its background.
-    var lockThawBarPosition = Defaults.DefaultValue.lockThawBarPosition {
+    /// Whether Settings and the other windows you open put Thaw in the Dock.
+    /// Off, Thaw stays out of the Dock and its recent apps.
+    var showDockIconWithSettings = Defaults.DefaultValue.showDockIconWithSettings {
         didSet {
-            guard oldValue != lockThawBarPosition else { return }
-            Defaults.set(lockThawBarPosition, forKey: .lockThawBarPosition)
+            guard oldValue != showDockIconWithSettings else { return }
+            Defaults.set(showDockIconWithSettings, forKey: .showDockIconWithSettings)
+            appState?.applyUserWindowActivationPolicy()
         }
     }
 
-    /// Whether every display's corners are drawn rounded, like a MacBook's
-    /// top corners, with screenCornerRadius.
-    var roundScreenCorners = Defaults.DefaultValue.roundScreenCorners {
+    /// Hide application menus when needed to fit menu bar items.
+    var hideApplicationMenus = Defaults.DefaultValue.hideApplicationMenus {
         didSet {
-            guard oldValue != roundScreenCorners else { return }
-            Defaults.set(roundScreenCorners, forKey: .roundScreenCorners)
+            guard oldValue != hideApplicationMenus else { return }
+            Defaults.set(hideApplicationMenus, forKey: .hideApplicationMenus)
         }
     }
 
-    var screenCornerRadius = Defaults.DefaultValue.screenCornerRadius {
+    var enableSecondaryContextMenu = Defaults.DefaultValue.enableSecondaryContextMenu {
         didSet {
-            guard oldValue != screenCornerRadius else { return }
-            Defaults.set(screenCornerRadius, forKey: .screenCornerRadius)
+            guard oldValue != enableSecondaryContextMenu else { return }
+            Defaults.set(enableSecondaryContextMenu, forKey: .enableSecondaryContextMenu)
         }
     }
 
-    /// Whether clicking a hidden item, in the Thaw Bar, search or elsewhere,
-    /// shows it in the menu bar and opens its menu there. Off, the menu opens
-    /// without the icon appearing, and only apps that ignore that are shown.
-    var openHiddenItemsInMenuBar = Defaults.DefaultValue.openHiddenItemsInMenuBar {
+    /// Cover Finder titles while the desktop is frontmost, leaving the Apple menu and Finder state unchanged.
+    /// See ApplicationMenuCover for why this differs from hideApplicationMenus.
+    var enableDesktopMenuHiding = Defaults.DefaultValue.enableDesktopMenuHiding {
         didSet {
-            guard oldValue != openHiddenItemsInMenuBar else { return }
-            Defaults.set(openHiddenItemsInMenuBar, forKey: .openHiddenItemsInMenuBar)
+            guard oldValue != enableDesktopMenuHiding else { return }
+            Defaults.set(enableDesktopMenuHiding, forKey: .enableDesktopMenuHiding)
         }
     }
 
-    // MARK: - Deprecated (Per-Display Migration)
-
-    // These properties are kept for one release cycle for downgrade safety.
-    // New code should use AppSettings.displaySettings instead.
-
-    /// A Boolean value that indicates whether to show hidden items
-    /// in a separate bar below the menu bar.
-    var useThawBar = Defaults.DefaultValue.useThawBar {
-        didSet {
-            guard oldValue != useThawBar else { return }
-            Defaults.set(useThawBar, forKey: .useThawBar)
-        }
-    }
-
-    /// A Boolean value that indicates whether to use the Thaw Bar
-    /// only on displays with a notch.
-    var useThawBarOnlyOnNotchedDisplay = Defaults.DefaultValue.useThawBarOnlyOnNotchedDisplay {
-        didSet {
-            guard oldValue != useThawBarOnlyOnNotchedDisplay else { return }
-            Defaults.set(useThawBarOnlyOnNotchedDisplay, forKey: .useThawBarOnlyOnNotchedDisplay)
-        }
-    }
-
-    /// The location where the Thaw Bar appears.
-    var thawBarLocation = Defaults.DefaultValue.thawBarLocation {
-        didSet {
-            guard oldValue != thawBarLocation else { return }
-            Defaults.set(thawBarLocation.rawValue, forKey: .thawBarLocation)
-        }
-    }
-
-    /// A Boolean value that indicates whether the Thaw Bar should
-    /// appear at the mouse pointer's location when shown by a hotkey.
-    var thawBarLocationOnHotkey = Defaults.DefaultValue.thawBarLocationOnHotkey {
-        didSet {
-            guard oldValue != thawBarLocationOnHotkey else { return }
-            Defaults.set(thawBarLocationOnHotkey, forKey: .thawBarLocationOnHotkey)
-        }
-    }
-
-    /// A Boolean value that indicates whether the hidden section
-    /// should be shown when the mouse pointer clicks in an empty
-    /// area of the menu bar.
-    var showOnClick = Defaults.DefaultValue.showOnClick {
-        didSet {
-            guard oldValue != showOnClick else { return }
-            Defaults.set(showOnClick, forKey: .showOnClick)
-        }
-    }
-
-    /// A Boolean value that indicates whether the hidden section
-    /// should be shown when the mouse pointer hovers over an
-    /// empty area of the menu bar.
-    var showOnHover = Defaults.DefaultValue.showOnHover {
-        didSet {
-            guard oldValue != showOnHover else { return }
-            Defaults.set(showOnHover, forKey: .showOnHover)
-        }
-    }
-
-    /// A Boolean value that indicates whether the hidden section
-    /// should be shown or hidden when the user scrolls in the
-    /// menu bar.
-    var showOnScroll = Defaults.DefaultValue.showOnScroll {
-        didSet {
-            guard oldValue != showOnScroll else { return }
-            Defaults.set(showOnScroll, forKey: .showOnScroll)
-        }
-    }
-
-    // The offset to apply to the menu bar item spacing and padding.
-
-    /// A Boolean value that indicates whether the hidden section
-    /// should automatically rehide.
-    var autoRehide = Defaults.DefaultValue.autoRehide {
-        didSet {
-            guard oldValue != autoRehide else { return }
-            Defaults.set(autoRehide, forKey: .autoRehide)
-        }
-    }
-
-    /// A strategy that determines how the auto-rehide feature works.
-    var rehideStrategy = Defaults.DefaultValue.rehideStrategy {
-        didSet {
-            guard oldValue != rehideStrategy else { return }
-            Defaults.set(rehideStrategy.rawValue, forKey: .rehideStrategy)
-        }
-    }
-
-    /// A time interval for the auto-rehide feature when its rule
-    /// is RehideStrategy.timed.
-    var rehideInterval = Defaults.DefaultValue.rehideInterval {
-        didSet {
-            guard oldValue != rehideInterval else { return }
-            Defaults.set(rehideInterval, forKey: .rehideInterval)
-        }
-    }
-
-    /// Time interval temporarily shown menu bar items remain visible.
-    var tempShowInterval = Defaults.DefaultValue.tempShowInterval {
-        didSet {
-            guard oldValue != tempShowInterval else { return }
-            Defaults.set(tempShowInterval, forKey: .tempShowInterval)
-        }
-    }
-
-    /// Encoder for properties.
+    /// The thaw:// settings subscription.
     @ObservationIgnored
-    private let encoder = JSONEncoder()
-
-    /// Decoder for properties.
-    @ObservationIgnored
-    private let decoder = JSONDecoder()
-
-    /// Storage for internal observers.
-    @ObservationIgnored
-    private var cancellables = Set<AnyCancellable>()
+    private var settingsURIChanges: AnyCancellable?
 
     /// The shared app state.
     @ObservationIgnored
@@ -267,7 +152,7 @@ final class GeneralSettings {
     func performSetup(with appState: AppState) {
         self.appState = appState
         loadInitialState()
-        configureObservers()
+        settingsURIChanges = subscribeToSettingsURIChanges()
     }
 
     /// Loads the model's initial state.
@@ -276,125 +161,47 @@ final class GeneralSettings {
         Defaults.ifPresent(key: .customThawIconIsTemplate, assign: &customThawIconIsTemplate)
         Defaults.ifPresent(key: .simpleMode, assign: &simpleMode)
         Defaults.ifPresent(key: .showSettingDescriptions, assign: &showSettingDescriptions)
-        Defaults.ifPresent(key: .blackSettingsBackground, assign: &blackSettingsBackground)
+        settingsAppearance = SettingsAppearance.stored()
         Defaults.ifPresent(key: .simpleModeShowsPreview, assign: &simpleModeShowsPreview)
-        Defaults.ifPresent(key: .lockThawBarPosition, assign: &lockThawBarPosition)
-        Defaults.ifPresent(key: .openHiddenItemsInMenuBar, assign: &openHiddenItemsInMenuBar)
-        Defaults.ifPresent(key: .roundScreenCorners, assign: &roundScreenCorners)
-        Defaults.ifPresent(key: .screenCornerRadius, assign: &screenCornerRadius)
-        Defaults.ifPresent(key: .useThawBar, assign: &useThawBar)
-        Defaults.ifPresent(key: .useThawBarOnlyOnNotchedDisplay, assign: &useThawBarOnlyOnNotchedDisplay)
-        Defaults.ifPresent(key: .thawBarLocationOnHotkey, assign: &thawBarLocationOnHotkey)
-        Defaults.ifPresent(key: .showOnClick, assign: &showOnClick)
-        Defaults.ifPresent(key: .showOnHover, assign: &showOnHover)
-        Defaults.ifPresent(key: .showOnScroll, assign: &showOnScroll)
-        Defaults.ifPresent(key: .autoRehide, assign: &autoRehide)
-        Defaults.ifPresent(key: .rehideInterval, assign: &rehideInterval)
-        Defaults.ifPresent(key: .tempShowInterval, assign: &tempShowInterval)
+        Defaults.ifPresent(key: .showDockIconWithSettings, assign: &showDockIconWithSettings)
+        Defaults.ifPresent(key: .hideApplicationMenus, assign: &hideApplicationMenus)
+        Defaults.ifPresent(key: .enableSecondaryContextMenu, assign: &enableSecondaryContextMenu)
+        Defaults.ifPresent(key: .enableDesktopMenuHiding, assign: &enableDesktopMenuHiding)
+        loadStoredThawIcon()
+    }
 
-        Defaults.ifPresent(key: .thawBarLocation) { rawValue in
-            if let location = ThawBarLocation(rawValue: rawValue) {
-                thawBarLocation = location
-            }
+    private func loadStoredThawIcon() {
+        do {
+            guard let stored = try Defaults.decoded(ControlItemImageSet.self, forKey: .thawIcon) else { return }
+            thawIcon = stored
+        } catch {
+            diagLog.error("Error decoding \(Constants.displayName) icon: \(error)")
         }
-        Defaults.ifPresent(key: .rehideStrategy) { rawValue in
-            if let strategy = RehideStrategy(rawValue: rawValue) {
-                rehideStrategy = strategy
-            }
-        }
-
-        if let data = Defaults.data(forKey: .thawIcon) {
-            do {
-                thawIcon = try decoder.decode(ControlItemImageSet.self, from: data)
-            } catch {
-                diagLog.error("Error decoding \(Constants.displayName) icon: \(error)")
-            }
-            if case .custom = thawIcon.name {
-                lastCustomThawIcon = thawIcon
-            }
+        if case .custom = thawIcon.name {
+            lastCustomThawIcon = thawIcon
         }
     }
 
-    /// Configures the internal observers for the model.
-    ///
-    /// Properties persist through didSet; only the Settings URI subscription
-    /// is Combine-based.
-    private func configureObservers() {
-        var c = Set<AnyCancellable>()
-
-        NotificationCenter.default
-            .publisher(for: .settingsDidChangeViaURI)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] notification in
-                self?.handleExternalSettingsChange(notification)
-            }
-            .store(in: &c)
-
-        cancellables = c
-    }
+    /// The thaw:// keys of this page's Bool settings.
+    private static let uriBoolKeys: [String: ReferenceWritableKeyPath<GeneralSettings, Bool>] = [
+        "showThawIcon": \.showThawIcon,
+        "customThawIconIsTemplate": \.customThawIconIsTemplate,
+        "simpleMode": \.simpleMode,
+        "showSettingDescriptions": \.showSettingDescriptions,
+        "showDockIconWithSettings": \.showDockIconWithSettings,
+        "hideApplicationMenus": \.hideApplicationMenus,
+        "enableSecondaryContextMenu": \.enableSecondaryContextMenu,
+        "enableDesktopMenuHiding": \.enableDesktopMenuHiding,
+    ]
 
     /// Handles settings changed externally via Settings URI scheme.
-    private func handleExternalSettingsChange(_ notification: Notification) {
-        guard let key = notification.userInfo?["key"] as? String else {
+    func handleExternalSettingsChange(_ notification: Notification) {
+        if applySettingsURIChange(notification, bools: Self.uriBoolKeys) {
             return
         }
-
-        if let boolValue = notification.userInfo?["value"] as? Bool {
-            diagLog.debug("GeneralSettings: Received external change for \(key) = \(boolValue)")
-
-            switch key {
-            case "showThawIcon" where showThawIcon != boolValue:
-                showThawIcon = boolValue
-            case "customThawIconIsTemplate" where customThawIconIsTemplate != boolValue:
-                customThawIconIsTemplate = boolValue
-            case "simpleMode" where simpleMode != boolValue:
-                simpleMode = boolValue
-            case "showSettingDescriptions" where showSettingDescriptions != boolValue:
-                showSettingDescriptions = boolValue
-            case "blackSettingsBackground" where blackSettingsBackground != boolValue:
-                blackSettingsBackground = boolValue
-            case "lockThawBarPosition" where lockThawBarPosition != boolValue:
-                lockThawBarPosition = boolValue
-            case "openHiddenItemsInMenuBar" where openHiddenItemsInMenuBar != boolValue:
-                openHiddenItemsInMenuBar = boolValue
-            case "useThawBarOnlyOnNotchedDisplay" where useThawBarOnlyOnNotchedDisplay != boolValue:
-                useThawBarOnlyOnNotchedDisplay = boolValue
-            case "thawBarLocationOnHotkey" where thawBarLocationOnHotkey != boolValue:
-                thawBarLocationOnHotkey = boolValue
-            case "showOnClick" where showOnClick != boolValue:
-                showOnClick = boolValue
-            case "showOnHover" where showOnHover != boolValue:
-                showOnHover = boolValue
-            case "showOnScroll" where showOnScroll != boolValue:
-                showOnScroll = boolValue
-            case "autoRehide" where autoRehide != boolValue:
-                autoRehide = boolValue
-            default:
-                // Key not handled by GeneralSettings or value unchanged
-                break
-            }
-        }
-
-        if let doubleValue = notification.userInfo?["doubleValue"] as? Double {
-            diagLog.debug("GeneralSettings: Received external change for \(key) = \(doubleValue)")
-
-            if key == "rehideInterval", rehideInterval != doubleValue {
-                rehideInterval = doubleValue
-            } else if key == "tempShowInterval", tempShowInterval != doubleValue {
-                tempShowInterval = doubleValue
-            }
-        }
-
         // Enums arrive as raw integers.
-        if let rawEnumValue = notification.userInfo?["rawEnumValue"] as? Int {
-            diagLog.debug("GeneralSettings: Received external change for \(key) = \(rawEnumValue)")
-
-            if key == "rehideStrategy",
-               let strategy = RehideStrategy(rawValue: rawEnumValue),
-               rehideStrategy != strategy
-            {
-                rehideStrategy = strategy
-            }
+        if notification.userInfo?["key"] as? String == "settingsAppearance", let rawEnumValue = notification.userInfo?["rawEnumValue"] as? Int, let appearance = SettingsAppearance(rawValue: rawEnumValue) {
+            settingsAppearance = appearance
         }
     }
 }

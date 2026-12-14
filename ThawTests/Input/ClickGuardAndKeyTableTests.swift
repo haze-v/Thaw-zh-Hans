@@ -8,6 +8,7 @@
 import AppKit
 import Testing
 @testable import Thaw
+import ThawUI
 
 /// The show-on-click guard's swallow and disarm rules, without a live event tap.
 @Suite("Show-on-click guard")
@@ -40,6 +41,13 @@ struct ShowOnClickGuardTests {
         #expect(HIDEventManager.shouldSwallowClick(clickLocation: inside, guardRegion: region, isDoubleClick: false, withinDoubleClickWindow: true))
         #expect(!HIDEventManager.shouldSwallowClick(clickLocation: outside, guardRegion: region, isDoubleClick: true, withinDoubleClickWindow: true))
         #expect(!HIDEventManager.shouldSwallowClick(clickLocation: inside, guardRegion: region, isDoubleClick: true, withinDoubleClickWindow: false))
+    }
+
+    @MainActor
+    @Test("A slow double-click speed in macOS does not stretch the wait for a second click on empty menu bar space")
+    func pairingWindowIsCapped() {
+        #expect(HIDEventManager.menuBarClickPairingWindow(systemInterval: 5) == .seconds(0.5))
+        #expect(HIDEventManager.menuBarClickPairingWindow(systemInterval: 0.25) == .seconds(0.25))
     }
 }
 

@@ -5,11 +5,13 @@
 //  Copyright (Thaw) © 2026 Toni Förster
 //  Licensed under the GNU GPLv3
 
+import AppKit
+import Combine
 import CoreGraphics
 import MenuBarModel
 import Testing
-import ThawAXCore
 @testable import Thaw
+import ThawAXCore
 
 @MainActor
 struct MenuBarAppearanceItemsTests {
@@ -24,9 +26,7 @@ struct MenuBarAppearanceItemsTests {
         if snapshotAfterReveal { onScreen.update(visible) }
         var requestedOwners = Set<pid_t>()
         let result = try #require(await MenuBarAppearanceItems.read(
-            knownItems: visible + concealed,
-            onScreenSnapshot: onScreen,
-            notBefore: revealAt,
+            prior: .init(knownItems: visible + concealed, onScreenSnapshot: onScreen, minimumReadTime: revealAt),
             readOwners: { owners in
                 requestedOwners = owners
                 return physical.filter { owners.contains($0.sourcePID ?? $0.ownerPID) }
@@ -47,7 +47,7 @@ struct MenuBarAppearanceItemsTests {
         let known = item(3, x: -1, onScreen: false)
         var requestedOwners = Set<pid_t>()
         let result = try #require(await MenuBarAppearanceItems.read(
-            knownItems: [known], onScreenSnapshot: nil, notBefore: nil,
+            prior: .init(knownItems: [known], onScreenSnapshot: nil, minimumReadTime: nil),
             readOwners: { owners in requestedOwners = owners; return [item(3, x: 100)] },
             discover: { Issue.record("Known owners do not require discovery"); return [] }
         ))
@@ -62,7 +62,7 @@ struct MenuBarAppearanceItemsTests {
         let onScreen = OnScreenItemSnapshot()
         onScreen.update(items)
         let result = try #require(await MenuBarAppearanceItems.read(
-            knownItems: items, onScreenSnapshot: onScreen, notBefore: revealAt,
+            prior: .init(knownItems: items, onScreenSnapshot: onScreen, minimumReadTime: revealAt),
             readOwners: { _ in Issue.record("The complete snapshot is already fresh"); return nil },
             discover: { Issue.record("Unexpected discovery"); return [] }
         ))
@@ -78,7 +78,7 @@ struct MenuBarAppearanceItemsTests {
         var ownerReads = 0
         func read(bar: [MenuBarAgentWindow.Entry]?, known: [MenuBarItem]) async -> MenuBarAppearanceItems.Snapshot? {
             await MenuBarAppearanceItems.read(
-                knownItems: known, onScreenSnapshot: nil, notBefore: nil,
+                prior: .init(knownItems: known, onScreenSnapshot: nil, minimumReadTime: nil),
                 drawnBar: { bar }, memo: memo,
                 readOwners: { _ in ownerReads += 1; return known },
                 discover: { Issue.record("Known owners do not require discovery"); return [] }
@@ -112,9 +112,102 @@ struct MenuBarAppearanceItemsTests {
         var ownerReads = 0
         for answer in [nil, known] as [[MenuBarItem]?] {
             _ = await MenuBarAppearanceItems.read(
-                knownItems: known, onScreenSnapshot: nil, notBefore: nil,
+                prior: .init(knownItems: known, onScreenSnapshot: nil, minimumReadTime: nil),
                 drawnBar: { bar }, memo: memo,
                 readOwners: { _ in ownerReads += 1; return answer },
+                discover: { [] }
+            )
+        }
+        #expect(ownerReads == 2)
+    }
+
+    /// A user's capsule border stopped drawing until Thaw restarted. A read taken while the screen
+    /// slept can answer with every frame off the bar, and kept, it emptied the shape for good.
+    @Test("A read whose drawn owners have no item on a bar is not kept, so the next refresh asks again")
+    func offBarReadIsNotRemembered() async throws {
+        let screens = [CGRect(x: 0, y: 0, width: 1512, height: 982)]
+        let bar = [MenuBarAgentWindow.Entry(ownerPID: 1, frame: CGRect(x: 300, y: 0, width: 24, height: 30))]
+        let asleep = [item(1, x: 0, y: 1080)]
+        let awake = [item(1, x: 300)]
+        let memo = MenuBarAppearanceItems.Memo()
+        var answers = [asleep, awake, awake]
+        var ownerReads = 0
+        func read() async -> MenuBarAppearanceItems.Snapshot? {
+            await MenuBarAppearanceItems.read(
+                prior: .init(knownItems: awake, onScreenSnapshot: nil, minimumReadTime: nil),
+                drawnBar: { bar }, memo: memo, displayBounds: screens,
+                readOwners: { _ in ownerReads += 1; return answers.removeFirst() },
+                discover: { [] }
+            )
+        }
+
+        #expect(try #require(await read()).items == asleep)
+        #expect(try #require(await read()).items == awake)
+        #expect(try #require(await read()).items == awake)
+        #expect(ownerReads == 2, "the off-bar read is asked again, the on-bar one is kept")
+    }
+
+    @Test("A read lines up with the drawn bar only when every drawn owner it asked has an item on a bar")
+    func drawnBarMatch() {
+        let screens = [CGRect(x: 0, y: 0, width: 1512, height: 982)]
+        let bar = [
+            MenuBarAgentWindow.Entry(ownerPID: 1, frame: CGRect(x: 300, y: 0, width: 24, height: 30)),
+            MenuBarAgentWindow.Entry(ownerPID: 5, frame: CGRect(x: 400, y: 0, width: 24, height: 30)),
+        ]
+        let match = { (items: [MenuBarItem]) in
+            MenuBarAppearanceItems.matchesDrawnBar(items, bar: bar, asked: [1, 2], displayBounds: screens)
+        }
+        #expect(match([item(1, x: 300), item(2, x: 0, y: 1080)]), "an owner the bar doesn't draw may be off it")
+        #expect(!match([item(1, x: 0, y: 1080)]))
+        #expect(!match([]))
+        #expect(match([item(1, x: 300)]), "owner 5 was never asked, so its absence says nothing")
+        #expect(!MenuBarAppearanceItems.matchesDrawnBar(
+            [item(1, x: 300)], bar: [], asked: [1], displayBounds: screens
+        ), "an empty bar, as a sleeping screen may report, vouches for nothing")
+    }
+
+    @Test("Waking the screens or returning to the session each ask for a fresh read")
+    func wakeAndUnlockFire() async {
+        let center = NotificationCenter()
+        let known = [item(1, x: 300)]
+        let bar = [MenuBarAgentWindow.Entry(ownerPID: 1, frame: CGRect(x: 300, y: 0, width: 24, height: 30))]
+        let memo = MenuBarAppearanceItems.Memo()
+        var ownerReads = 0
+        func read() async {
+            _ = await MenuBarAppearanceItems.read(
+                prior: .init(knownItems: known, onScreenSnapshot: nil, minimumReadTime: nil),
+                drawnBar: { bar }, memo: memo, displayBounds: [CGRect(x: 0, y: 0, width: 1512, height: 982)],
+                readOwners: { _ in ownerReads += 1; return known },
+                discover: { [] }
+            )
+        }
+        var refreshes = 0
+        let subscription = MenuBarAppearanceItems.rereadOnWake(center: center, memo: memo) { refreshes += 1 }
+        await read()
+        center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        center.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        for _ in 0 ..< 500 where refreshes < 2 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        subscription.cancel()
+        await read()
+
+        #expect(refreshes == 2)
+        #expect(ownerReads == 2, "the wake dropped the kept read")
+    }
+
+    @Test("Forgetting the memo makes the next read ask the owners again")
+    func forgottenMemoAsksAgain() async {
+        let known = [item(1, x: 300)]
+        let bar = [MenuBarAgentWindow.Entry(ownerPID: 1, frame: CGRect(x: 300, y: 0, width: 24, height: 30))]
+        let memo = MenuBarAppearanceItems.Memo()
+        var ownerReads = 0
+        for forget in [false, true] {
+            if forget { memo.forget() }
+            _ = await MenuBarAppearanceItems.read(
+                prior: .init(knownItems: known, onScreenSnapshot: nil, minimumReadTime: nil),
+                drawnBar: { bar }, memo: memo, displayBounds: [CGRect(x: 0, y: 0, width: 1512, height: 982)],
+                readOwners: { _ in ownerReads += 1; return known },
                 discover: { [] }
             )
         }
@@ -125,7 +218,7 @@ struct MenuBarAppearanceItemsTests {
     func incompleteReadDoesNotPublishPartialGeometry() async {
         let known = item(3, x: -1, onScreen: false)
         let result = await MenuBarAppearanceItems.read(
-            knownItems: [known], onScreenSnapshot: nil, notBefore: nil,
+            prior: .init(knownItems: [known], onScreenSnapshot: nil, minimumReadTime: nil),
             readOwners: { _ in nil },
             discover: { Issue.record("Do not turn a failed read into discovery"); return [] }
         )
@@ -290,10 +383,9 @@ struct MenuBarAppearanceItemsTests {
         namespace: MenuBarItemTag.Namespace? = nil,
         title: String = "Status"
     ) -> MenuBarItem {
-        MenuBarItem(
-            tag: .init(namespace: namespace ?? .string("com.example.owner\(sourcePID)"), title: title, instanceIndex: 0),
-            windowID: UInt32(sourcePID), ownerPID: 99, sourcePID: sourcePID,
-            bounds: CGRect(x: x, y: y, width: 24, height: 24), title: title, isOnScreen: onScreen
+        ItemsFixture.item(
+            title, tag: .init(namespace: namespace ?? .string("com.example.owner\(sourcePID)"), title: title, instanceIndex: 0),
+            x: x, y: y, windowID: UInt32(sourcePID), ownerPID: 99, sourcePID: sourcePID, isOnScreen: onScreen
         )
     }
 }

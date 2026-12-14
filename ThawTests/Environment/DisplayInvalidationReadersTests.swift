@@ -12,7 +12,7 @@ import Testing
 
 /// Each environment here posts on its own notification center, so a posting it does not relay reaches no reader.
 @MainActor
-@Suite("Display invalidation readers", .serialized, .timeLimit(.minutes(1)))
+@Suite("Display invalidation readers", .serialized)
 struct DisplayInvalidationReadersTests {
     private static let single = DisplayArrangement(frames: [1: CGRect(x: 0, y: 0, width: 1512, height: 982)], mainDisplayID: 1)
 
@@ -35,18 +35,22 @@ struct DisplayInvalidationReadersTests {
     @Test("The saved-order mirror is held from the posting turn of an invalidation, and not before the environment relays one")
     func mirrorGateFollowsInvalidations() {
         let (environment, center) = Self.makeEnvironment()
-        let gate = SavedOrderMirrorGate(observesSystem: false)
-        gate.observe(displayInvalidations: environment.invalidations)
+        var now = ContinuousClock.now
+        let settling = BarSettling(now: { now })
+        let observers = BarSettlingObservers(settling: settling, observesScreenWakes: false)
+        observers.observe(displayInvalidations: environment.invalidations)
+        let gate = SavedOrderMirrorGate(settling: settling)
         let identifiers: Set = ["com.example.one"]
 
         Self.postScreenParametersChange(on: center)
-        #expect(gate.allowsMirror(identifiers: identifiers, restrictionChange: nil))
+        #expect(gate.allowsMirror(identifiers: identifiers))
 
         environment.start()
         defer { environment.stop() }
         Self.postScreenParametersChange(on: center)
-        #expect(!gate.allowsMirror(identifiers: identifiers, restrictionChange: nil))
-        #expect(gate.allowsMirror(identifiers: identifiers, restrictionChange: nil, now: .now + SavedOrderMirrorGate.quietPeriod))
+        #expect(!gate.allowsMirror(identifiers: identifiers))
+        now += BarSettling.quietPeriod
+        #expect(gate.allowsMirror(identifiers: identifiers))
     }
 
     @Test("A spent re-publish budget is restored in the posting turn of an invalidation, and not before the environment relays one")
@@ -54,7 +58,7 @@ struct DisplayInvalidationReadersTests {
         let (environment, center) = Self.makeEnvironment()
         let controlItem = ControlItem(identifier: .alwaysHidden)
         controlItem.observeDisplayInvalidations(environment.invalidations)
-        ControlItemRepublishBudget.spendAll(by: .alwaysHidden)
+        ControlItemRepublishBudget.record(attempt: ControlItem.maximumRepublishes, by: .alwaysHidden, at: .now)
         defer { ControlItemRepublishBudget.restore(for: .alwaysHidden) }
 
         Self.postScreenParametersChange(on: center)

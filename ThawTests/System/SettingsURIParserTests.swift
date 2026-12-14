@@ -76,15 +76,32 @@ struct SettingsURIParserTests {
         #expect(try route("thaw://authorize") == .authorize)
         #expect(try route("thaw://authorize?key=x") == .authorize)
         #expect(try route("thaw://toggle-thawbar") == .toggleThawBar)
+        #expect(try route("thaw://capture-hidden-items") == .captureHiddenItems(retakingAll: false, delay: 0))
+        #expect(try route("thaw://capture-hidden-items?retake-all=true&delay=5") == .captureHiddenItems(retakingAll: true, delay: 5))
+        #expect(try route("thaw://capture-hidden-items?delay=600") == .captureHiddenItems(retakingAll: false, delay: 60))
+        #expect(try route("thaw://capture-hidden-items?delay=-3") == .captureHiddenItems(retakingAll: false, delay: 0))
     }
 
     // MARK: - Item routes
 
     @Test("reveal-item passes bundle and item-id through for the handler to check")
     func revealItemParses() throws {
-        #expect(try route("thaw://reveal-item?bundle=com.a") == .revealItem(bundle: "com.a", itemID: nil))
-        #expect(try route("thaw://reveal-item?item-id=com.a:x") == .revealItem(bundle: nil, itemID: "com.a:x"))
-        #expect(try route("thaw://reveal-item") == .revealItem(bundle: nil, itemID: nil))
+        #expect(try route("thaw://reveal-item?bundle=com.a") == .revealItem(bundle: "com.a", itemID: nil, hold: false))
+        #expect(try route("thaw://reveal-item?item-id=com.a:x") == .revealItem(bundle: nil, itemID: "com.a:x", hold: false))
+        #expect(try route("thaw://reveal-item") == .revealItem(bundle: nil, itemID: nil, hold: false))
+    }
+
+    @Test("reveal-item holds only when hold is exactly true")
+    func revealItemHold() throws {
+        #expect(try route("thaw://reveal-item?bundle=com.a&hold=true") == .revealItem(bundle: "com.a", itemID: nil, hold: true))
+        #expect(try route("thaw://reveal-item?bundle=com.a&hold=1") == .revealItem(bundle: "com.a", itemID: nil, hold: false))
+    }
+
+    @Test("release-item passes bundle and item-id through and needs authorization")
+    func releaseItemParses() throws {
+        #expect(try route("thaw://release-item?bundle=com.a") == .releaseItem(bundle: "com.a", itemID: nil))
+        #expect(try route("thaw://release-item?item-id=com.a:x") == .releaseItem(bundle: nil, itemID: "com.a:x"))
+        #expect(SettingsURIParser.parse(try #require(URL(string: "thaw://release-item?bundle=com.a"))).requiresAuthorization)
     }
 
     @Test("proxy-press needs a non-empty bundle")
@@ -114,6 +131,23 @@ struct SettingsURIParserTests {
         let listing = try route("thaw://list-items?item-id=x")
         let listingExpected = SettingsURILauncherQuery(identifier: nil, callback: nil, broadcast: false, requestId: nil, move: nil)
         #expect(listing == .launcher(.listItems, listingExpected))
+    }
+
+    @Test("The Thaw Bar operations read id, section, display and button, and only they carry them")
+    func thawBarOperationsParse() throws {
+        let open = try route("thaw://open-item?id=x&button=right&display=D&section=&item-id=y")
+        let thawBar = SettingsURIThawBarQuery(section: nil, displayUUID: "D", button: "right")
+        #expect(open == .launcher(.openItem, SettingsURILauncherQuery(identifier: "x", callback: nil, broadcast: false, requestId: nil, move: nil, thawBar: thawBar)))
+
+        let items = try route("thaw://get-items?section=alwaysHidden&id=x")
+        let itemsQuery = SettingsURIThawBarQuery(section: "alwaysHidden", displayUUID: nil, button: nil)
+        #expect(items == .launcher(.getItems, SettingsURILauncherQuery(identifier: nil, callback: nil, broadcast: false, requestId: nil, move: nil, thawBar: itemsQuery)))
+
+        guard case let .launcher(_, query) = try route("thaw://list-items?section=hidden") else {
+            Issue.record("list-items did not parse as a launcher operation")
+            return
+        }
+        #expect(query.thawBar == nil)
     }
 
     @Test("move-item carries every item-id, the section and the anchor")
@@ -156,9 +190,10 @@ struct SettingsURIParserTests {
     @Test("Routes that change settings, drive items or export data need an approved sender", arguments: [
         "thaw://set?key=k&value=v", "thaw://toggle?key=k", "thaw://get?key=all", "thaw://get?key=version",
         "thaw://authorize", "thaw://reveal-item?bundle=b", "thaw://proxy-press?bundle=b", "thaw://PROXY-PRESS?bundle=b",
-        "thaw://toggle-thawbar", "thaw://dump-items", "thaw://list-items", "thaw://activate-item?item-id=x",
+        "thaw://toggle-thawbar", "thaw://dump-items", "thaw://capture-hidden-items", "thaw://list-items", "thaw://activate-item?item-id=x",
         "thaw://list-profiles", "thaw://apply-profile?profile-id=p", "thaw://get-appearance",
         "thaw://move-item?item-id=a&section=hidden", "thaw://set", "thaw://toggle", "thaw://proxy-press",
+        "thaw://get-items", "thaw://get-item-image?id=x", "thaw://open-item?id=x",
     ])
     func gatedRoutesNeedApproval(string: String) throws {
         #expect(try parse(string).requiresAuthorization)
@@ -188,6 +223,7 @@ struct SettingsURIParserTests {
         #expect(SettingsURIAction.toggleApplicationMenus.hotkeyAction == .toggleApplicationMenus)
         #expect(SettingsURIAction.toggleZenMode.hotkeyAction == .toggleZenMode)
         #expect(SettingsURIAction.toggleLayoutEditor.hotkeyAction == .toggleLayoutEditor)
+        #expect(SettingsURIAction.toggleLayoutWindow.hotkeyAction == .toggleLayoutWindow)
         #expect(SettingsURIAction.openSettings.hotkeyAction == nil)
         #expect(SettingsURIAction.itemHints.hotkeyAction == nil)
     }

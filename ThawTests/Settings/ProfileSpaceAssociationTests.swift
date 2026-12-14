@@ -18,6 +18,23 @@ import Testing
 @MainActor
 @Suite("Profile Space association", .serialized)
 struct ProfileSpaceAssociationTests {
+    /// A stale settings action must not take an association away from its current owner.
+    @Test("An association aimed at a missing profile leaves existing assignments alone", arguments: [false, true])
+    func missingTargetPreservesOwner(display: Bool) {
+        var profiles = [ProfileMetadata(
+            id: UUID(), name: "Owner", createdAt: .now, modifiedAt: .now,
+            associatedDisplayUUID: "display", associatedDisplayName: "Display",
+            associatedSpaceKey: "space", associatedSpaceName: "Space"
+        )]
+        let before = profiles
+        if display {
+            ProfileAssociations.assignDisplay("display", name: "Display", to: UUID(), in: &profiles)
+        } else {
+            ProfileAssociations.assignSpace("space", name: "Space", to: UUID(), in: &profiles)
+        }
+        #expect(profiles == before)
+    }
+
     // MARK: Persistence
 
     @Test("A Space association persists in the manifest with its label")
@@ -160,7 +177,7 @@ struct ProfileSpaceAssociationTests {
             manager.setAssociatedSpace(key: "SPACE-UUID-A", spaceName: "Desktop 1", forProfileID: first)
             manager.setAssociatedSpace(key: "SPACE-UUID-B", spaceName: "Desktop 2", forProfileID: second)
 
-            let json = try #require(manager.exportAllProfiles())
+            let json = try #require(manager.exportAllProfiles().json)
             let file = tmp.appendingPathComponent("bundle.json")
             try Data(json.utf8).write(to: file)
 

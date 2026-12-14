@@ -7,6 +7,7 @@
 
 import Foundation
 import Observation
+import ThawUI
 
 /// The things Thaw teaches once, in place, and never again.
 ///
@@ -83,6 +84,13 @@ final class FirstRunHintStore {
     /// Retires hint for good. Idempotent: a second dismissal writes nothing.
     func dismiss(_ hint: FirstRunHint) {
         guard dismissed.insert(hint).inserted else { return }
+        persist()
+    }
+
+    /// Brings every hint back, for Reset. Hints a newer build retired stay retired.
+    func reset() {
+        guard !dismissed.isEmpty else { return }
+        dismissed.removeAll()
         persist()
     }
 

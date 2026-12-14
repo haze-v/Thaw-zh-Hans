@@ -17,10 +17,10 @@ import MenuBarModel
 @MainActor
 @Observable
 final class DisplaySettingsManager {
-    private(set) var isReapplyingSpacing = false
-    private(set) var lastSpacingApplyFailure: String?
+    var isReapplyingSpacing = false
+    var lastSpacingApplyFailure: String?
     @ObservationIgnored
-    private let diagLog = DiagLog(category: "DisplaySettingsManager")
+    let diagLog = DiagLog(category: "DisplaySettingsManager")
 
     /// Per-display configurations, keyed by display UUID string.
     ///
@@ -47,8 +47,7 @@ final class DisplaySettingsManager {
         didSet {
             guard oldValue != globalConfiguration else { return }
             do {
-                let data = try encoder.encode(globalConfiguration)
-                Defaults.set(data, forKey: .globalDisplayConfiguration)
+                try Defaults.setEncoded(globalConfiguration, forKey: .globalDisplayConfiguration)
                 lastPersistenceFailure = nil
             } catch {
                 diagLog.error("Failed to encode global display configuration: \(error)")
@@ -74,8 +73,7 @@ final class DisplaySettingsManager {
         didSet {
             guard oldValue != knownDisplays else { return }
             do {
-                let data = try encoder.encode(knownDisplays)
-                Defaults.set(data, forKey: .knownDisplays)
+                try Defaults.setEncoded(knownDisplays, forKey: .knownDisplays)
                 lastPersistenceFailure = nil
             } catch {
                 diagLog.error("Failed to encode known display cache: \(error)")
@@ -119,12 +117,6 @@ final class DisplaySettingsManager {
     @ObservationIgnored
     private var cancellables = Set<AnyCancellable>()
 
-    @ObservationIgnored
-    private let encoder = JSONEncoder()
-
-    @ObservationIgnored
-    private let decoder = JSONDecoder()
-
     /// What active-display spacing changes drive: the spacing manager, settling
     /// and the profile reapply. Set in performSetup; tests pass stand-ins.
     @ObservationIgnored
@@ -139,6 +131,9 @@ final class DisplaySettingsManager {
     /// Set while a configuration change must only write spacing: seeding a new display or a display-driven profile.
     @ObservationIgnored
     var writeOnlyConfigurationsReason: String?
+
+    /// Shows every item on displays at least a chosen width.
+    let wideDisplayRule = WideDisplayRule()
 
     /// UUID of the display that currently owns the menu bar, or nil if it
     /// cannot be determined. Exposed for views that need to decide whether
@@ -210,7 +205,9 @@ final class DisplaySettingsManager {
             writeOnlyConfigurationsReason = nil
         }
     }
+}
 
+extension DisplaySettingsManager {
     // MARK: - Loading
 
     /// Default baseline for NSStatusItemSpacing and NSStatusItemSelectionPadding.
@@ -223,32 +220,31 @@ final class DisplaySettingsManager {
     /// Thaw does not overwrite a manual defaults write of NSStatusItemSpacing
     /// and trigger a startup relaunch wave.
     private func loadInitialState() {
-        let persistedData = Defaults.data(forKey: .displayThawBarConfigurations)
-        if let data = persistedData {
-            do {
-                configurations = try decoder.decode([String: DisplayThawBarConfiguration].self, from: data)
+        let hasStoredConfigurations = Defaults.data(forKey: .displayThawBarConfigurations) != nil
+        do {
+            if let stored = try Defaults.decoded([String: DisplayThawBarConfiguration].self, forKey: .displayThawBarConfigurations) {
+                configurations = stored
                 diagLog.info("Loaded per-display configurations for \(configurations.count) display(s)")
-            } catch {
-                diagLog.error("Failed to decode per-display configurations: \(error)")
             }
+        } catch {
+            diagLog.error("Failed to decode per-display configurations: \(error)")
         }
         // Gate seeding on absence of the persisted key rather than an empty
         // in-memory dictionary so a user-initiated reset (which persists an
         // empty dict) is not silently re-seeded from on-disk system spacing.
-        if persistedData == nil {
+        if !hasStoredConfigurations {
             seedConfigurationsFromSystemSpacing()
         }
-        if let data = Defaults.data(forKey: .globalDisplayConfiguration) {
-            do {
-                globalConfiguration = try decoder.decode(DisplayThawBarConfiguration.self, from: data)
+        do {
+            if let stored = try Defaults.decoded(DisplayThawBarConfiguration.self, forKey: .globalDisplayConfiguration) {
+                globalConfiguration = stored
                 diagLog.info("Loaded global display configuration template")
-            } catch {
-                diagLog.error("Failed to decode global display configuration: \(error)")
             }
+        } catch {
+            diagLog.error("Failed to decode global display configuration: \(error)")
         }
-        if let data = Defaults.data(forKey: .knownDisplays) {
-            do {
-                let decoded = try decoder.decode([String: KnownDisplay].self, from: data)
+        do {
+            if let decoded = try Defaults.decoded([String: KnownDisplay].self, forKey: .knownDisplays) {
                 // Drop entries whose name is empty/whitespace, they can be
                 // captured transiently (mirrored slave, GPU sleep) and would
                 // otherwise show up as anonymous rows in the Displays pane.
@@ -261,9 +257,9 @@ final class DisplaySettingsManager {
                 } else {
                     diagLog.info("Loaded known display cache for \(knownDisplays.count) display(s)")
                 }
-            } catch {
-                diagLog.error("Failed to decode known display cache: \(error)")
             }
+        } catch {
+            diagLog.error("Failed to decode known display cache: \(error)")
         }
         Defaults.ifPresent(key: .confirmSpacingRelaunch, assign: &confirmSpacingRelaunch)
         if let raw = Defaults.string(forKey: .unconfirmedSpacingProfileScope),
@@ -283,12 +279,7 @@ final class DisplaySettingsManager {
     /// distinguish "user has explicitly configured spacing" from "macOS
     /// default applies".
     static func currentSystemSpacing() -> Int? {
-        CFPreferencesCopyValue(
-            "NSStatusItemSpacing" as CFString,
-            kCFPreferencesAnyApplication,
-            kCFPreferencesCurrentUser,
-            kCFPreferencesCurrentHost
-        ) as? Int
+        SystemSpacingStore.current.read("NSStatusItemSpacing")
     }
 
     /// Adopts an NSStatusItemSpacing the user set outside Thaw by seeding each
@@ -318,8 +309,7 @@ final class DisplaySettingsManager {
         guard seeded != configurations else { return }
         configurations = seeded
         do {
-            let data = try encoder.encode(seeded)
-            Defaults.set(data, forKey: .displayThawBarConfigurations)
+            try Defaults.setEncoded(seeded, forKey: .displayThawBarConfigurations)
             diagLog.info(
                 "Seeded itemSpacingOffset=\(offset) from external NSStatusItemSpacing=\(onDisk) for \(seeded.count) display(s)"
             )
@@ -336,8 +326,7 @@ final class DisplaySettingsManager {
     /// didSet.
     private func persistConfigurations() {
         do {
-            let data = try encoder.encode(configurations)
-            Defaults.set(data, forKey: .displayThawBarConfigurations)
+            try Defaults.setEncoded(configurations, forKey: .displayThawBarConfigurations)
             lastPersistenceFailure = nil
         } catch {
             diagLog.error("Failed to encode per-display configurations: \(error)")
@@ -434,7 +423,7 @@ final class DisplaySettingsManager {
             // Preflight settling so intermediate restore logic is
             // suppressed while the wave runs. Cancelled
             // below if applyOffset turns out to be a no-op.
-            host.startSettling("spacingRelaunch:\(reason):preflight", [])
+            host.noteSettling(.spacingWaveStarted(cause: reason))
             do {
                 // Read the captured request, not a later display's offset.
                 host.spacingManager.offset = desired
@@ -446,10 +435,7 @@ final class DisplaySettingsManager {
                     lastSpacingApplyFailure = String(localized: "Could not relaunch: \(outcome.failedAppNames.formatted(.list(type: .and)))")
                 }
                 if outcome.didRelaunch {
-                    host.startSettling(
-                        "spacingRelaunch:\(reason)",
-                        outcome.recoveredBundleIDs
-                    )
+                    host.noteSettling(.appsRelaunched(expecting: outcome.recoveredBundleIDs, cause: reason))
                     // The relaunched apps reattach at OS-default positions.
                     // Drive the active profile's layout pass so they end up
                     // in the saved order. Auto-switch doesn't fire when the
@@ -458,14 +444,10 @@ final class DisplaySettingsManager {
                     // restore and leave within-section ordering untouched.
                     host.reapplyActiveProfile()
                 } else {
-                    host.cancelSettling(
-                        "spacingRelaunch:\(reason):noOp"
-                    )
+                    host.noteSettling(.spacingWaveEnded(cause: reason, outcome: .noOp))
                 }
             } catch {
-                host.cancelSettling(
-                    "spacingRelaunch:\(reason):error"
-                )
+                host.noteSettling(.spacingWaveEnded(cause: reason, outcome: .error))
                 diagLog.error("applyActiveDisplaySpacing(\(reason)) failed: \(error)")
                 lastSpacingApplyFailure = error.localizedDescription
             }
@@ -495,242 +477,6 @@ final class DisplaySettingsManager {
             rememberSpacingRelaunchAnswer(approved: apply)
         }
         return apply
-    }
-
-    /// Handles per-display settings changed externally via Settings URI scheme.
-    func handleExternalPerDisplaySettingsChange(_ notification: Notification) {
-        guard let key = notification.userInfo?["key"] as? String,
-              let scopeRaw = notification.userInfo?["scope"] as? String
-        else {
-            return
-        }
-
-        // Parse scope - it might be a simple scope or "specific:UUID"
-        let (scope, specificUUID) = parseScope(from: scopeRaw)
-
-        // Validate specific UUID if provided (defense-in-depth)
-        if let uuid = specificUUID {
-            let connectedUUIDs = NSScreen.managedScreens.compactMap { Bridging.getDisplayUUIDString(for: $0.displayID) }
-            let hasConfig = configurations[uuid] != nil
-            guard connectedUUIDs.contains(uuid) || hasConfig else {
-                diagLog.warning("DisplaySettingsManager: Ignoring change for unknown display UUID '\(uuid)'")
-                return
-            }
-        }
-
-        diagLog.debug("DisplaySettingsManager: Received external change for \(key) with scope \(scope)\(specificUUID.map { " (UUID: \($0))" } ?? "")")
-
-        switch key {
-        case "useThawBar":
-            if notification.userInfo?["toggle"] as? Bool == true {
-                // Toggle operation
-                if let uuid = specificUUID {
-                    toggleUseThawBar(forDisplayUUID: uuid)
-                } else {
-                    toggleThawBarForActiveDisplay()
-                }
-            } else if let value = notification.userInfo?["value"] as? Bool {
-                // Set operation
-                if let uuid = specificUUID {
-                    setUseThawBar(value, forDisplayUUID: uuid)
-                } else {
-                    setUseThawBar(value, forActiveDisplay: true)
-                }
-            }
-
-        case "thawBarLocation":
-            if let rawValueString = notification.userInfo?["stringValue"] as? String,
-               let rawValue = Int(rawValueString),
-               let location = ThawBarLocation(rawValue: rawValue)
-            {
-                if let uuid = specificUUID {
-                    setThawBarLocation(location, forDisplayUUID: uuid)
-                } else {
-                    setThawBarLocation(location, scope: scope)
-                }
-            }
-
-        case "alwaysShowHiddenItems":
-            if notification.userInfo?["toggle"] as? Bool == true {
-                if let uuid = specificUUID {
-                    toggleAlwaysShowHiddenItems(forDisplayUUID: uuid)
-                } else {
-                    toggleAlwaysShowHiddenItems(scope: scope)
-                }
-            } else if let value = notification.userInfo?["value"] as? Bool {
-                if let uuid = specificUUID {
-                    setAlwaysShowHiddenItems(value, forDisplayUUID: uuid)
-                } else {
-                    setAlwaysShowHiddenItems(value, scope: scope)
-                }
-            }
-
-        case "thawBarLayout":
-            if let rawValueString = notification.userInfo?["stringValue"] as? String,
-               let layout = ThawBarLayout.fromString(rawValueString)
-            {
-                if let uuid = specificUUID {
-                    setThawBarLayout(layout, forDisplayUUID: uuid)
-                } else {
-                    setThawBarLayout(layout, scope: scope)
-                }
-            }
-
-        case "gridColumns":
-            if let rawValueString = notification.userInfo?["stringValue"] as? String,
-               let value = Int(rawValueString)
-            {
-                let clamped = Swift.max(2, Swift.min(value, 10))
-                if let uuid = specificUUID {
-                    setGridColumns(clamped, forDisplayUUID: uuid)
-                } else {
-                    setGridColumns(clamped, scope: scope)
-                }
-            }
-
-        default:
-            break
-        }
-    }
-
-    /// Parses scope string into scope enum and optional specific UUID.
-    /// Format: "active", "allEnabled", "allNonThawBar", or "specific:UUID"
-    private func parseScope(from scopeRaw: String) -> (SettingsURIHandler.PerDisplayScope, String?) {
-        if scopeRaw.hasPrefix("specific:") {
-            let uuid = String(scopeRaw.dropFirst("specific:".count))
-            return (.activeDisplay, uuid) // Use activeDisplay as placeholder, UUID determines actual target
-        }
-        switch scopeRaw {
-        case "active": return (.activeDisplay, nil)
-        case "allEnabled": return (.allEnabledDisplays, nil)
-        // "allNonIceBar" is the Ice-era spelling, kept for script compatibility.
-        case "allNonThawBar", "allNonIceBar": return (.allNonThawBarDisplays, nil)
-        default: return (.activeDisplay, nil)
-        }
-    }
-
-    private func setUseThawBar(_ value: Bool, forActiveDisplay: Bool) {
-        if forActiveDisplay {
-            guard let uuid = Bridging.getActiveMenuBarDisplayUUID() else {
-                diagLog.warning("Cannot set useThawBar, no active menu bar display UUID")
-                return
-            }
-            updateConfiguration(forDisplayUUID: uuid) { config in
-                config.withUseThawBar(value)
-            }
-        }
-    }
-
-    private func setUseThawBar(_ value: Bool, forDisplayUUID uuid: String) {
-        updateConfiguration(forDisplayUUID: uuid) { config in
-            config.withUseThawBar(value)
-        }
-    }
-
-    private func toggleUseThawBar(forDisplayUUID uuid: String) {
-        updateConfiguration(forDisplayUUID: uuid) { config in
-            config.withUseThawBar(!config.useThawBar)
-        }
-    }
-
-    private func setThawBarLocation(_ location: ThawBarLocation, scope: SettingsURIHandler.PerDisplayScope) {
-        if scope == .allEnabledDisplays {
-            for screen in NSScreen.managedScreens {
-                guard let uuid = Bridging.getDisplayUUIDString(for: screen.displayID) else { continue }
-                let config = configuration(forUUID: uuid)
-                if config.useThawBar {
-                    updateConfiguration(forDisplayUUID: uuid) { $0.withThawBarLocation(location) }
-                }
-            }
-        } else {
-            diagLog.debug("setThawBarLocation not implemented for scope \(scope)")
-        }
-    }
-
-    private func setThawBarLocation(_ location: ThawBarLocation, forDisplayUUID uuid: String) {
-        updateConfiguration(forDisplayUUID: uuid) { config in
-            config.withThawBarLocation(location)
-        }
-    }
-
-    private func setThawBarLayout(_ layout: ThawBarLayout, scope: SettingsURIHandler.PerDisplayScope) {
-        if scope == .allEnabledDisplays {
-            for screen in NSScreen.managedScreens {
-                guard let uuid = Bridging.getDisplayUUIDString(for: screen.displayID) else { continue }
-                let config = configuration(forUUID: uuid)
-                if config.useThawBar {
-                    updateConfiguration(forDisplayUUID: uuid) { $0.withThawBarLayout(layout) }
-                }
-            }
-        } else {
-            diagLog.debug("setThawBarLayout not implemented for scope \(scope)")
-        }
-    }
-
-    private func setThawBarLayout(_ layout: ThawBarLayout, forDisplayUUID uuid: String) {
-        updateConfiguration(forDisplayUUID: uuid) { config in
-            config.withThawBarLayout(layout)
-        }
-    }
-
-    private func setGridColumns(_ columns: Int, scope: SettingsURIHandler.PerDisplayScope) {
-        if scope == .allEnabledDisplays {
-            for screen in NSScreen.managedScreens {
-                guard let uuid = Bridging.getDisplayUUIDString(for: screen.displayID) else { continue }
-                let config = configuration(forUUID: uuid)
-                if config.useThawBar {
-                    updateConfiguration(forDisplayUUID: uuid) { $0.withGridColumns(columns) }
-                }
-            }
-        } else {
-            diagLog.debug("setGridColumns not implemented for scope \(scope)")
-        }
-    }
-
-    private func setGridColumns(_ columns: Int, forDisplayUUID uuid: String) {
-        updateConfiguration(forDisplayUUID: uuid) { config in
-            config.withGridColumns(columns)
-        }
-    }
-
-    private func setAlwaysShowHiddenItems(_ value: Bool, scope: SettingsURIHandler.PerDisplayScope) {
-        if scope == .allNonThawBarDisplays {
-            for screen in NSScreen.managedScreens {
-                guard let uuid = Bridging.getDisplayUUIDString(for: screen.displayID) else { continue }
-                let config = configuration(forUUID: uuid)
-                if !config.useThawBar {
-                    updateConfiguration(forDisplayUUID: uuid) { $0.withAlwaysShowHiddenItems(value) }
-                }
-            }
-        } else {
-            diagLog.debug("setAlwaysShowHiddenItems not implemented for scope \(scope)")
-        }
-    }
-
-    private func toggleAlwaysShowHiddenItems(scope: SettingsURIHandler.PerDisplayScope) {
-        if scope == .allNonThawBarDisplays {
-            for screen in NSScreen.managedScreens {
-                guard let uuid = Bridging.getDisplayUUIDString(for: screen.displayID) else { continue }
-                let config = configuration(forUUID: uuid)
-                if !config.useThawBar {
-                    updateConfiguration(forDisplayUUID: uuid) { $0.withAlwaysShowHiddenItems(!$0.alwaysShowHiddenItems) }
-                }
-            }
-        } else {
-            diagLog.debug("toggleAlwaysShowHiddenItems not implemented for scope \(scope)")
-        }
-    }
-
-    private func setAlwaysShowHiddenItems(_ value: Bool, forDisplayUUID uuid: String) {
-        updateConfiguration(forDisplayUUID: uuid) { config in
-            config.withAlwaysShowHiddenItems(value)
-        }
-    }
-
-    private func toggleAlwaysShowHiddenItems(forDisplayUUID uuid: String) {
-        updateConfiguration(forDisplayUUID: uuid) { config in
-            config.withAlwaysShowHiddenItems(!config.alwaysShowHiddenItems)
-        }
     }
 
     // MARK: - Lookup
@@ -769,9 +515,6 @@ final class DisplaySettingsManager {
         configuration(for: displayID).thawBarLocation
     }
 
-    /// Shows every item on displays at least a chosen width.
-    let wideDisplayRule = WideDisplayRule()
-
     /// Whether hidden items should always be shown for the given display:
     /// its own setting, or the wide display rule.
     func alwaysShowHiddenItems(for displayID: CGDirectDisplayID) -> Bool {
@@ -782,6 +525,22 @@ final class DisplaySettingsManager {
     /// display has "Always show hidden items" on, or the wide display rule is on.
     var isAlwaysShowEnabledOnAnyDisplay: Bool {
         wideDisplayRule.isEnabled || connectedDisplays().contains { configuration(forUUID: $0.id).alwaysShowHiddenItems }
+    }
+
+    /// What decides where hidden items are always shown, read as one value so
+    /// a single observation sees a change to any part of it.
+    struct AlwaysShowInputs: Equatable, Sendable {
+        let configurations: [String: DisplayThawBarConfiguration]
+        let isWideRuleEnabled: Bool
+        let wideRuleMinimumWidth: Double
+    }
+
+    var alwaysShowInputs: AlwaysShowInputs {
+        AlwaysShowInputs(
+            configurations: configurations,
+            isWideRuleEnabled: wideDisplayRule.isEnabled,
+            wideRuleMinimumWidth: wideDisplayRule.minimumWidth
+        )
     }
 
     // MARK: - Mutation (Immutable Pattern)
@@ -865,39 +624,6 @@ final class DisplaySettingsManager {
         }
     }
 
-    /// Returns info about all known displays, currently connected ones plus
-    /// previously-seen ones whose name/notch state was cached. Connected
-    /// displays come first (alphabetical within each group), then
-    /// disconnected ones (alphabetical).
-    ///
-    /// UUIDs with a saved configuration but no cached name are not surfaced:
-    /// a placeholder row is one the user can't identify. The data is kept, and
-    /// the display appears normally once it reconnects and its name is captured.
-    ///
-    /// - Complexity: O(n) in the number of connected screens plus known
-    ///   displays; walks NSScreen.managedScreens and the stored profile
-    ///   data on every access.
-    var displays: [DisplayInfo] {
-        let connected = connectedDisplays()
-        let connectedIDs = Set(connected.map(\.id))
-
-        let disconnected: [DisplayInfo] = knownDisplays
-            .filter { !connectedIDs.contains($0.key) }
-            .filter { !$0.value.name.trimmingCharacters(in: .whitespaces).isEmpty }
-            .map { uuid, known in
-                DisplayInfo(
-                    id: uuid,
-                    displayID: nil,
-                    name: known.name,
-                    hasNotch: known.hasNotch,
-                    isConnected: false
-                )
-            }
-
-        return connected.sorted { $0.name < $1.name }
-            + disconnected.sorted { $0.name < $1.name }
-    }
-
     /// Returns the configuration for a given display UUID, falling back to
     /// the global profile template when no explicit configuration exists.
     func configuration(forUUID uuid: String) -> DisplayThawBarConfiguration {
@@ -907,13 +633,6 @@ final class DisplaySettingsManager {
             globalConfiguration: globalConfiguration
         )
     }
-}
-
-/// Cached metadata for a previously-connected display so its settings
-/// remain visible and editable in the Displays pane after disconnect.
-struct KnownDisplay: Codable, Equatable {
-    let name: String
-    let hasNotch: Bool
 }
 
 /// Destination for an applied spacing change when the relaunch confirmation

@@ -254,23 +254,24 @@ public extension Bridging {
     /// - Returns: The matching space identifiers, or an empty array if the
     ///   window server declined to answer.
     static func getSpaceList(for windowID: CGWindowID, visibleSpacesOnly: Bool = false) -> [CGSSpaceID] {
-        let scope: CGSSpaceMask = visibleSpacesOnly ? .allVisibleSpacesMask : .allSpacesMask
-        // Another Copy call: the array arrives at +1 and is consumed retained
-        // on both the success and the wrong-type path, so a description the
-        // bridge cannot read is still released rather than leaked.
-        guard let copied = cgsCopySpacesForWindows(processConnection, scope.rawValue, [windowID] as CFArray) else {
-            diagLog.error("cgsCopySpacesForWindows returned nil")
-            return []
+        autoreleasepool {
+            let scope: CGSSpaceMask = visibleSpacesOnly ? .allVisibleSpacesMask : .allSpacesMask
+            // Another Copy call: the array arrives at +1 and is consumed retained on both the
+            // success and wrong-type paths, so a description the bridge cannot read is released.
+            guard let copied = cgsCopySpacesForWindows(processConnection, scope.rawValue, [windowID] as CFArray) else {
+                diagLog.error("cgsCopySpacesForWindows returned nil")
+                return []
+            }
+            guard let elements = arrayValue(of: copied.takeRetainedValue()) else {
+                diagLog.error("cgsCopySpacesForWindows returned a value that is not an array")
+                return []
+            }
+            guard let spaceIDs = elements as? [CGSSpaceID] else {
+                diagLog.error("cgsCopySpacesForWindows returned array of unexpected type")
+                return []
+            }
+            return spaceIDs
         }
-        guard let elements = arrayValue(of: copied.takeRetainedValue()) else {
-            diagLog.error("cgsCopySpacesForWindows returned a value that is not an array")
-            return []
-        }
-        guard let spaceIDs = elements as? [CGSSpaceID] else {
-            diagLog.error("cgsCopySpacesForWindows returned array of unexpected type")
-            return []
-        }
-        return spaceIDs
     }
 
     /// Whether a space is a full-screen space rather than a desktop.
@@ -282,137 +283,6 @@ public extension Bridging {
         // reject, instead of an invalid enum case.
         let rawType = cgsSpaceGetType(processConnection, spaceID)
         return CGSSpaceType(rawValue: rawType) == .fullscreen
-    }
-
-    /// A space as the window server currently reports it.
-    struct ManagedSpace: Hashable, Sendable {
-        /// The space's identifier. Renumbered across logout.
-        public let spaceID: CGSSpaceID
-        /// A key that survives logout. Safe to persist.
-        public let persistentKey: String
-        /// The display the space belongs to.
-        public let displayIdentifier: String
-        /// The space's 1-based position within its display's list, which is
-        /// how Mission Control numbers desktops.
-        public let ordinal: Int
-
-        public init(spaceID: CGSSpaceID, persistentKey: String, displayIdentifier: String, ordinal: Int) {
-            self.spaceID = spaceID
-            self.persistentKey = persistentKey
-            self.displayIdentifier = displayIdentifier
-            self.ordinal = ordinal
-        }
-    }
-
-    /// Returns every space the window server currently knows about.
-    ///
-    /// A CGSSpaceID is renumbered across logout, so the persistent key is the
-    /// per-space uuid stored in com.apple.spaces, which survives reboot. The
-    /// default space on each display reports an empty uuid and falls back to a
-    /// key derived from its display; there is only ever one such space per
-    /// display, which keeps the fallback unambiguous.
-    static func getManagedSpaces() -> [ManagedSpace] {
-        guard let raw = cgsCopyManagedDisplaySpaces(processConnection) else {
-            diagLog.error("cgsCopyManagedDisplaySpaces returned nil")
-            return []
-        }
-        guard let elements = arrayValue(of: raw.takeRetainedValue()) else {
-            diagLog.error("cgsCopyManagedDisplaySpaces returned a value that is not an array")
-            return []
-        }
-        let displays = elements.compactMap { element -> [String: Any]? in
-            dictionaryValue(of: element as CFTypeRef)
-        }
-        if displays.count != elements.count {
-            diagLog.error("cgsCopyManagedDisplaySpaces returned an array of unexpected type")
-        }
-
-        var result: [ManagedSpace] = []
-        for display in displays {
-            let displayIdentifier = display["Display Identifier"] as? String ?? "unknown"
-            guard let spaces = display["Spaces"] as? [[String: Any]] else {
-                // Entries without a Spaces array are collapsed records
-                // for displays that are not currently attached.
-                continue
-            }
-            for (index, space) in spaces.enumerated() {
-                guard let spaceID = space["id64"] as? CGSSpaceID else { continue }
-                let uuid = space["uuid"] as? String ?? ""
-                result.append(ManagedSpace(
-                    spaceID: spaceID,
-                    persistentKey: uuid.isEmpty ? "display:\(displayIdentifier)#default" : uuid,
-                    displayIdentifier: displayIdentifier,
-                    ordinal: index + 1
-                ))
-            }
-        }
-        return result
-    }
-}
-
-// MARK: - SLSMenuBar
-
-public extension Bridging {
-    /// The window server's own account of menu bar reveal state.
-    ///
-    /// Thaw otherwise infers this from item geometry, which cannot distinguish
-    /// "settled" from "one frame into a reveal". Acting mid-reflow is what
-    /// produces mis-timed captures and synthetic moves against a layout that is
-    /// still moving.
-    struct MenuBarRevealState: Equatable, Sendable {
-        /// Progress through an autohide reveal, 0...1.
-        public let revealFraction: Float
-        /// Menu bar bounds while revealed; .zero when nothing is revealed.
-        public let revealedBounds: CGRect
-        public let isAutohideEnabled: Bool
-        public let isVisible: Bool
-        /// Whether the window server actually answered. False when SkyLight no
-        /// longer vends these symbols, in which case every other field is a
-        /// placeholder and callers must fall back to inferring from geometry.
-        public let isAvailable: Bool
-    }
-
-    /// Reads menu bar reveal state for spaceID, defaulting to the active space.
-    ///
-    /// Every call here is a plain window-server round trip on the main
-    /// connection, with no entitlement or private mach service. Failures degrade
-    /// to a settled-looking state rather than throwing, since callers use this to
-    /// defer work and "settled" on error means acting immediately.
-    static func menuBarRevealState(forSpace spaceID: CGSSpaceID? = nil) -> MenuBarRevealState {
-        guard
-            SLSMenuBar.isAvailable,
-            let getReveal = SLSMenuBar.getSpaceMenuBarReveal,
-            let getBounds = SLSMenuBar.getRevealedMenuBarBounds,
-            let getAutohide = SLSMenuBar.getMenuBarAutohideEnabled,
-            let isVisible = SLSMenuBar.isMenuBarVisibleOnSpace
-        else {
-            return MenuBarRevealState(
-                revealFraction: 0,
-                revealedBounds: .zero,
-                isAutohideEnabled: false,
-                isVisible: true,
-                isAvailable: false
-            )
-        }
-
-        let cid = cgsMainConnectionID()
-        let sid = spaceID ?? getActiveSpaceID()
-
-        var bounds = CGRect.zero
-        if getBounds(cid, &bounds) != .success {
-            bounds = .zero
-        }
-
-        var autohide: Int32 = 0
-        let autohideEnabled = getAutohide(cid, &autohide) == .success && autohide != 0
-
-        return MenuBarRevealState(
-            revealFraction: getReveal(sid),
-            revealedBounds: bounds,
-            isAutohideEnabled: autohideEnabled,
-            isVisible: isVisible(cid, sid) != 0,
-            isAvailable: true
-        )
     }
 }
 
@@ -522,9 +392,8 @@ public extension Bridging {
         }
 
         for wid in windowIDs {
-            let bounds = getWindowBounds(for: wid)
-            let level = getWindowLevel(for: wid)
-            diagLog.debug("getMenuBarWindowIDs: pid \(pid) → window \(wid) bounds=\(bounds?.debugDescription ?? "nil") level=\(level.map(String.init(describing:)) ?? "nil")")
+            // Read inside the message so the two window-server calls only run when debug logging is on.
+            diagLog.debug("getMenuBarWindowIDs: pid \(pid) → window \(wid) bounds=\(getWindowBounds(for: wid)?.debugDescription ?? "nil") level=\(getWindowLevel(for: wid).map(String.init(describing:)) ?? "nil")")
         }
         if !skipWidthFilter, windowIDs.isEmpty, outCount > 0 {
             diagLog.debug("getMenuBarWindowIDs: pid \(pid) → all \(outCount) returned windows were hosting windows, filtered out")
@@ -796,33 +665,32 @@ public extension Bridging {
             diagLog.debug("getMenuBarWindowList: onScreen filter active, \(resolved.count) on-screen windows")
             onScreenIDs = resolved
         }
-
         var requiredSpaceID: CGSSpaceID?
         if option.contains(.activeSpace) {
             let resolved = getActiveSpaceID()
             diagLog.debug("getMenuBarWindowList: activeSpace filter active, spaceID = \(resolved)")
             requiredSpaceID = resolved
         }
-
         let excludesTheBarItself = option.contains(.itemsOnly)
-
         let rawList = processMenuBarWindowIDs()
         let filtered = rawList.filter { windowID in
-            if let onScreenIDs, !onScreenIDs.contains(windowID) {
-                return false
+            autoreleasepool {
+                if let onScreenIDs, !onScreenIDs.contains(windowID) {
+                    return false
+                }
+                if let requiredSpaceID, !isWindowOnSpace(windowID, requiredSpaceID) {
+                    return false
+                }
+                // The bar itself sits at the main menu level and the items in it do
+                // not. Checked last because it is the only filter that costs a
+                // round trip per window, so the cheap set and space tests get to
+                // reject first. A window whose level cannot be read is kept: an
+                // unreadable level is not evidence of being the bar.
+                if excludesTheBarItself, getWindowLevel(for: windowID) == kCGMainMenuWindowLevel {
+                    return false
+                }
+                return true
             }
-            if let requiredSpaceID, !isWindowOnSpace(windowID, requiredSpaceID) {
-                return false
-            }
-            // The bar itself sits at the main menu level and the items in it do
-            // not. Checked last because it is the only filter that costs a
-            // round trip per window, so the cheap set and space tests get to
-            // reject first. A window whose level cannot be read is kept: an
-            // unreadable level is not evidence of being the bar.
-            if excludesTheBarItself, getWindowLevel(for: windowID) == kCGMainMenuWindowLevel {
-                return false
-            }
-            return true
         }
         diagLog.debug("getMenuBarWindowList: \(rawList.count) raw -> \(filtered.count) after filtering (options: onScreen=\(option.contains(.onScreen)), activeSpace=\(option.contains(.activeSpace)), itemsOnly=\(option.contains(.itemsOnly)))")
         return filtered

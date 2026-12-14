@@ -10,9 +10,9 @@ import ThawUI
 
 /// Selection and spacing controls for currently connected displays.
 extension DisplaySettingsPane {
-    /// Fall back to the first connected display for stale or unset selections.
+    /// Fall back to the first display for stale or unset selections; disconnected ones come after.
     var selectedDisplay: DisplaySettingsManager.DisplayInfo? {
-        let displays = displaySettings.connectedDisplays()
+        let displays = displaySettings.displays
         return displays.first(where: { $0.id == selectedDisplayID }) ?? displays.first
     }
 
@@ -21,7 +21,7 @@ extension DisplaySettingsPane {
     var displaySelector: some View {
         if let selected = selectedDisplay {
             DisplaySpatialSelector(
-                displays: displaySettings.connectedDisplays(),
+                displays: displaySettings.displays,
                 selectedDisplayID: Binding(
                     get: { selected.id },
                     set: { selectedDisplayID = $0 }
@@ -45,7 +45,7 @@ extension DisplaySettingsPane {
 
     /// Always name the thumbnail selection and attach its Customized badge to that display.
     private func displayHeader(for display: DisplaySettingsManager.DisplayInfo) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: ThawSpacing.compact) {
             Text(display.name)
 
             if display.hasNotch {
@@ -56,7 +56,7 @@ extension DisplaySettingsPane {
             }
             if differsFromTemplate(display) {
                 ThawBadge("Customized", tone: .tinted(.accentColor))
-                    .help(Text("This display’s settings differ from the global template"))
+                    .help(Text("This display’s settings differ from the template for new displays"))
             }
 
             Spacer(minLength: 8)
@@ -66,8 +66,14 @@ extension DisplaySettingsPane {
                     applyTemplate(to: display)
                 }
                 .buttonStyle(.settingsGlass)
-                .controlSize(.small)
-                .help(Text("Copy the global template’s settings onto this display"))
+                .help(Text("Copy the template’s settings onto this display"))
+            }
+            if !display.isConnected {
+                Button("Forget Display…") {
+                    displayToForget = display
+                }
+                .buttonStyle(.settingsGlass)
+                .help(Text("Remove this display’s saved settings"))
             }
         }
     }
@@ -94,6 +100,9 @@ extension DisplaySettingsPane {
                 .withGridColumns(template.gridColumns)
                 .withAlwaysShowHiddenItems(template.alwaysShowHiddenItems)
                 .withThawBarItemScale(template.thawBarItemScale)
+                .withThawBarItemSpacing(template.thawBarItemSpacing)
+                .withThawBarTrimsItemMargins(template.thawBarTrimsItemMargins)
+                .withUseThawBarForAlwaysHidden(template.useThawBarForAlwaysHidden)
         }
 
         if spacingDiffers {
@@ -123,20 +132,7 @@ extension DisplaySettingsPane {
         LabeledContent {
             SpacingSlider(value: sliderBinding) { spacingValueLabel(draft) }
         } label: {
-            LabeledContent {
-                // Reset acts on the saved value, so it stays available without a pending draft.
-                Button {
-                    requestSpacingApply(for: display, offset: 0)
-                } label: {
-                    Image(systemName: "arrow.counterclockwise.circle.fill")
-                }
-                .buttonStyle(.plain)
-                .help(Text("Reset to the default spacing"))
-                .accessibilityLabel(Text("Reset to the default spacing"))
-                .disabled(savedOffset == 0 && draft == 0)
-            } label: {
-                Text("Menu bar item spacing")
-            }
+            spacingResetRow(for: display, savedOffset: savedOffset, draft: draft)
         }
         .annotation(spacingRowAnnotation)
         .onChange(of: savedOffset) { _, newValue in
@@ -151,14 +147,14 @@ extension DisplaySettingsPane {
         {
             LabeledContent {
                 Button(displaySettings.isReapplyingSpacing ? "Reapplying…" : "Reapply Spacing") {
-                    displaySettings.reapplySpacing(forDisplayUUID: display.id)
+                    displaySettings.requestSpacingReapply(forDisplayUUID: display.id)
                 }
                 .buttonStyle(.settingsGlass)
                 .disabled(displaySettings.isReapplyingSpacing)
             } label: {
                 Text("Spacing hasn’t updated?")
             }
-            .annotation("Relaunches menu bar apps to reload the saved spacing.")
+            .annotation("Restarts menu bar apps so they load the saved spacing.")
         }
         if let failure = displaySettings.lastSpacingApplyFailure {
             SettingsWarningPill(
@@ -169,12 +165,31 @@ extension DisplaySettingsPane {
         }
     }
 
+    private func spacingResetRow(for display: DisplaySettingsManager.DisplayInfo, savedOffset: Double, draft: CGFloat) -> some View {
+        LabeledContent {
+            // Reset acts on the saved value, so it stays available without a pending draft.
+            Button {
+                requestSpacingApply(for: display, offset: 0)
+            } label: {
+                Image(systemName: "arrow.counterclockwise.circle.fill")
+                    .hoverWashIcon()
+            }
+            .buttonStyle(.plain)
+            .help(Text("Reset to the default spacing"))
+            .accessibilityLabel(Text("Reset to the default spacing"))
+            .disabled(savedOffset == 0 && draft == 0)
+        } label: {
+            Text("Menu bar item spacing")
+        }
+    }
+
     /// Write-only mode restarts nothing, so the copy must not promise a relaunch.
-    private var spacingRowAnnotation: LocalizedStringKey {
+    /// The full warning is the notice at the top of the Spacing tab.
+    private var spacingRowAnnotation: LocalizedStringResource {
         if displaySettings.spacingApplyMode == .writeOnly {
-            "Takes effect when this display is the active menu bar display. Applying it writes the new value without restarting apps; each app picks it up the next time it starts, and each app can add its own padding, so gaps are not always identical."
+            "Used while this display has the menu bar. Apps show a change the next time they start, and each app can add its own padding."
         } else {
-            "Takes effect when this display is the active menu bar display. Applying it restarts menu bar apps so they load the new value, and each app can add its own padding, so gaps are not always identical."
+            "Used while this display has the menu bar. Applying a change restarts menu bar apps, and each app can add its own padding."
         }
     }
 
@@ -208,7 +223,7 @@ extension DisplaySettingsPane {
     ) -> some View {
         let shape = RoundedRectangle(cornerRadius: ThawRadius.control, style: .continuous)
 
-        return HStack(spacing: 10) {
+        return HStack(spacing: ThawSpacing.row) {
             Image(systemName: "exclamationmark.circle.fill")
                 .foregroundStyle(Color.accentColor)
                 .accessibilityHidden(true)
@@ -225,18 +240,16 @@ extension DisplaySettingsPane {
                 draftSpacing[display.id] = CGFloat(savedOffset)
             }
             .buttonStyle(.settingsGlass)
-            .controlSize(.small)
             .help(Text("Discard the pending spacing change"))
 
             Button("Apply") {
                 requestSpacingApply(for: display, offset: Double(draft))
             }
             .buttonStyle(.thawProminent)
-            .controlSize(.small)
             .help(Text("Apply the spacing for this display"))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, ThawSpacing.inset)
+        .padding(.vertical, ThawSpacing.base)
         // Match ThawBadge's flat tinted wash.
         .background(Color.accentColor.opacity(0.16), in: shape)
         .overlay(shape.strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1))

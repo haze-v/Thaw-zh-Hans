@@ -9,6 +9,7 @@ import AppKit
 import Foundation
 import MenuBarModel
 import PlatformRuntimeKit
+import ThawAXProvider
 import ThawLayout
 
 extension MenuBarItemManager {
@@ -17,7 +18,7 @@ extension MenuBarItemManager {
 
     func loadKnownItemIdentifiers() {
         let key = "MenuBarItemManager.knownItemIdentifiers"
-        let defaults = UserDefaults.standard
+        let defaults = MenuBarEngineDefaults.store
         if let stored = defaults.array(forKey: key) as? [String] {
             knownItemIdentifiers = Set(stored.map(MenuBarItemTag.canonicalPersistentIdentifier))
         }
@@ -25,7 +26,7 @@ extension MenuBarItemManager {
 
     func persistKnownItemIdentifiers() {
         let key = "MenuBarItemManager.knownItemIdentifiers"
-        let defaults = UserDefaults.standard
+        let defaults = MenuBarEngineDefaults.store
         defaults.set(
             Array(Set(knownItemIdentifiers.map(MenuBarItemTag.canonicalPersistentIdentifier))),
             forKey: key
@@ -35,22 +36,22 @@ extension MenuBarItemManager {
     /// Compares one settled inventory with the apps that hosted items last
     /// session, and publishes the ones still missing.
     func noteUnseenMenuBarHosts(in cache: ItemCache, running: RunningApplicationSnapshot) {
-        guard !isInStartupSettling, !areControlItemsMissing else { return }
+        guard !barSettling.isSettling, !areControlItemsMissing else { return }
         let key = UnseenMenuBarHosts.defaultsKey
-        let defaults = UserDefaults.standard
+        let defaults = MenuBarEngineDefaults.store
         var tracker = unseenHosts
             ?? UnseenMenuBarHosts(expected: defaults.dictionary(forKey: key) as? [String: Int] ?? [:])
 
         let ourBundleID = Bundle.main.bundleIdentifier ?? ""
         func isTracked(_ bundle: String) -> Bool {
-            !bundle.hasPrefix("com.apple.") && !bundle.hasPrefix(ourBundleID)
+            !SharedConstants.isAppleBundleIdentifier(bundle) && !bundle.hasPrefix(ourBundleID)
         }
         let bundlesByPID = running.bundleIdentifiersByPID
         let seen = Set(cache.managedItems.compactMap { item in
             bundlesByPID[item.sourcePID ?? item.ownerPID]
         }.filter(isTracked))
         // Natively hidden apps publish nothing on purpose.
-        let nativelyHidden = appState?.menuBarManager.nativeHiddenBundleIDs ?? []
+        let nativelyHidden = host.nativeHiddenBundleIDs()
         let running = Set(bundlesByPID.values.filter(isTracked)).subtracting(nativelyHidden)
 
         // An app switched off in System Settings, or one that answers with no items, is not being missed.
@@ -78,7 +79,7 @@ extension MenuBarItemManager {
     }
 
     func loadPinnedBundleIDs() {
-        let defaults = UserDefaults.standard
+        let defaults = MenuBarEngineDefaults.store
         if let hidden = defaults.array(forKey: "MenuBarItemManager.pinnedHiddenBundleIDs") as? [String] {
             pinnedHiddenBundleIDs = Set(hidden)
         }
@@ -88,13 +89,13 @@ extension MenuBarItemManager {
     }
 
     func persistPinnedBundleIDs() {
-        let defaults = UserDefaults.standard
+        let defaults = MenuBarEngineDefaults.store
         defaults.set(Array(pinnedHiddenBundleIDs), forKey: "MenuBarItemManager.pinnedHiddenBundleIDs")
         defaults.set(Array(pinnedAlwaysHiddenBundleIDs), forKey: "MenuBarItemManager.pinnedAlwaysHiddenBundleIDs")
     }
 
     func loadSavedSectionOrder() {
-        if let stored = UserDefaults.standard.dictionary(forKey: SavedSectionOrderDefaults.key) as? [String: [String]] {
+        if let stored = MenuBarEngineDefaults.store.dictionary(forKey: SavedSectionOrderDefaults.key) as? [String: [String]] {
             savedSectionOrder = Self.canonicalizedSectionOrder(stored)
         }
     }
@@ -139,7 +140,7 @@ extension MenuBarItemManager {
 
     func persistSavedSectionOrder() {
         savedSectionOrder = Self.canonicalizedSectionOrder(savedSectionOrder)
-        UserDefaults.standard.set(savedSectionOrder, forKey: SavedSectionOrderDefaults.key)
+        MenuBarEngineDefaults.store.set(savedSectionOrder, forKey: SavedSectionOrderDefaults.key)
     }
 
     /// Hands a mirror to the controller and adopts its committed order, since it may refuse membership changes.
@@ -202,10 +203,9 @@ extension MenuBarItemManager {
         var removed: [String] = []
         savedSectionOrder = savedSectionOrder.mapValues { identifiers in
             identifiers.filter { identifier in
-                guard let separator = identifier.firstIndex(of: ":") else {
+                guard let title = MenuBarItemTag.persistentIdentifierParts(identifier)?.title else {
                     return true
                 }
-                let title = identifier[identifier.index(after: separator)...]
                 if title.contains(/^_NS:\d+$/) {
                     removed.append(identifier)
                     return false

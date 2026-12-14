@@ -12,7 +12,7 @@ A handful of types do too much, and we are breaking them up:
 |---|---|
 | `MenuBarItemManager` | Item cache, moves, section order, repair, startup, persistence, clicks and failure tracking, spread across extensions sharing state |
 | `MenuBarItemImageCache` | Captures and caches item images, schedules recaptures, and also reveals hidden items to capture them |
-| `MenuBarManager` | Showing and hiding sections, rehide timers, app-menu hiding, profile application, overlay state |
+| `MenuBarManager` | Showing and hiding sections, rehide timers, profile application, overlay state |
 | `HIDEventManager` | Every input path: click, hover, scroll, drag, Clock and Notification Center taps |
 | `ControlItem` | The status item, its look, its recovery and its length changes |
 | `ProfileManager` | Stores profiles, switches them by display, Space or Focus, applies layout and spacing |
@@ -77,6 +77,20 @@ This covers documentation, the changelog, pull request descriptions and the text
 - Check paths, commands and heading anchors when editing documentation. Preserve headings linked from elsewhere, or update their incoming links.
 - Change English source strings only. Translations go through Crowdin.
 
+## Accessibility
+
+[Accessibility](../ACCESSIBILITY.md) says what Thaw supports. Keep it working with the helpers the code already uses rather than reading the settings at each call site:
+
+- Animate through `thawAnimation(_:value:reduced:)` and `withThawAnimation(_:reduced:_:)` with a `ThawMotion` curve. Under Reduce Motion they cut, or fade when you pass `.fade` for a change that only alters opacity.
+- Draw glass with `thawGlass(_:in:)` and a `ThawGlass` level instead of a bare `glassEffect`. The levels swap the glass for a plain material under Reduce Transparency and draw a stronger edge under Increase Contrast.
+- Mark a selection drawn only in color with `thawSelectionCue(isSelected:)` or `thawSelectionCue(isSelected:in:)`. They add a bar or a ring under Differentiate Without Color, and always set the selected trait for VoiceOver.
+- `ThawSection` titles and `ThawListHeading` are headings already. Add `.accessibilityAddTraits(.isHeader)` to any other heading.
+- Give a control drawn from shapes the system control's behavior with `accessibilityRepresentation`, as `ThawTogglePills` does, or a label, traits and named `accessibilityAction`s, as the Thaw Bar items do.
+- Read out a result that doesn't move focus, such as a finished move, with `AccessibilityAnnouncements.post(_:)` in [`AccessibilityAnnouncements.swift`](../Thaw/Utilities/AccessibilityAnnouncements.swift).
+- Use the `ThawType` styles, which follow the system text styles, and don't hard-code a point size.
+
+`ThawMotion`, `ThawGlass`, `thawSelectionCue`, `ThawListHeading`, `ThawSection` and `ThawType` live in the ThawUI package.
+
 ## Tests
 
 - Use Swift Testing (`@Test`, `#expect`). Don't add XCTest.
@@ -94,8 +108,10 @@ This covers documentation, the changelog, pull request descriptions and the text
 Configuration lives in [`.swiftformat`](../.swiftformat) and [`.swiftlint.yml`](../.swiftlint.yml).
 
 ```sh
-swiftformat .
+sh scripts/format.sh
 sh scripts/lint.sh --strict
 ```
 
 The file, function, type, complexity and nesting limits are on. Violations that were already there are kept in `.swiftlint.baseline`, so only new ones report. Don't add entries to the baseline to make room for new code, and don't disable rules or add suppressions to get a change through.
+
+The baseline records each violation's size, so making a listed file or function smaller fails lint too. Run `sh scripts/update-swiftlint-baseline.sh` to record the smaller size. It refuses new entries and larger sizes, and CI fails a pull request whose baseline grows.

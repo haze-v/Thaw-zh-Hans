@@ -31,8 +31,19 @@ public final class DiagnosticLogger: Sendable {
         }
     }
 
+    /// A folder fixed at creation, for a logger that is not the shared one. Nil means the app's own folder.
+    private let fixedLogDirectory: URL?
+
     /// The directory where log files are stored.
     public var logDirectory: URL {
+        fixedLogDirectory ?? Self.logDirectory(environment: ProcessInfo.processInfo.environment)
+    }
+
+    /// Test runs log to a temporary folder, so they never rotate a person's own logs out of ~/Library/Logs/Thaw.
+    public static func logDirectory(environment: [String: String]) -> URL {
+        if TestHostEnvironment.isActive(environment) {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("ThawTestLogs", isDirectory: true)
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser
         return home
             .appendingPathComponent("Library", isDirectory: true)
@@ -59,18 +70,27 @@ public final class DiagnosticLogger: Sendable {
             .first
     }
 
-    /// The current log file URL, if logging is active.
-    private let currentLogFileLock = OSAllocatedUnfairLock<URL?>(initialState: nil)
-
-    public var currentLogFile: URL? {
-        currentLogFileLock.withLock { $0 }
+    struct FileState {
+        var handle: FileHandle?
+        /// The current log file URL, if logging is active.
+        var url: URL?
+        /// When the current file was opened, for rotation by time.
+        var openedAt: Date?
+        /// The current file's size as this process last knew it, for rotation by size.
+        var size = FileSizeCount()
     }
 
-    /// The file handle for writing.
-    private let fileHandleLock = OSAllocatedUnfairLock<FileHandle?>(initialState: nil)
+    let fileState = Mutex(FileState())
+
+    public var currentLogFile: URL? {
+        fileState.withLock { $0.url }
+    }
+
+    /// Set by the app only, so a helper sharing the file never rotates or prunes it.
+    let policyLock = OSAllocatedUnfairLock<RotationPolicy?>(initialState: nil)
 
     /// Internal logger for DiagnosticLogger's own messages.
-    private let osLog = Logger(
+    let osLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "com.stonerl.Thaw",
         category: "DiagnosticLogger"
     )
@@ -95,13 +115,19 @@ public final class DiagnosticLogger: Sendable {
     )
 
     /// Serial queue for file I/O.
-    private let writeQueue = DispatchQueue(
+    let writeQueue = DispatchQueue(
         label: "com.stonerl.Thaw.DiagnosticLogger.writeQueue",
         qos: .utility
     )
 
-    private init() {
-        // Intentionally empty: DiagnosticLogger is a singleton, and log file setup is deferred until logging is enabled.
+    private convenience init() {
+        self.init(logDirectory: nil)
+    }
+
+    /// Log file setup is deferred until logging is enabled. Only tests pass a folder: the shared logger
+    /// is the one the app uses, and a test that rotates or prunes there would act on the real logs.
+    init(logDirectory: URL?) {
+        fixedLogDirectory = logDirectory
     }
 
     // MARK: - File Management
@@ -123,7 +149,7 @@ public final class DiagnosticLogger: Sendable {
     /// log file. Called by the main app when diagnostic logging is
     /// turned on; the chosen URL is then shared with the XPC service
     /// via attachToFile(at:).
-    private func openLogFile() {
+    func openLogFile() {
         let dir = logDirectory
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -133,8 +159,11 @@ public final class DiagnosticLogger: Sendable {
             return
         }
 
-        let fileName = "thaw_\(Self.fileNameStyle.format(Date())).log"
-        openLogFile(at: dir.appendingPathComponent(fileName))
+        // Second-granular names would collide on two rotations in one second.
+        let fileURL = Self.uniqueLogFileURL(in: dir, baseName: "thaw_\(Self.fileNameStyle.format(Date()))") {
+            FileManager.default.fileExists(atPath: $0.path)
+        }
+        openLogFile(at: fileURL)
     }
 
     /// Opens the given file with O_APPEND and writes the per-process
@@ -163,14 +192,17 @@ public final class DiagnosticLogger: Sendable {
             return
         }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        fileHandleLock.withLock { $0 = handle }
-        currentLogFileLock.withLock { $0 = fileURL }
+        fileState.withLock { state in
+            state.handle = handle
+            state.url = fileURL
+            state.openedAt = Date()
+        }
 
         // Each process writes its own header into the shared file. The
         // Process line distinguishes them; the per-line timestamps keep
         // chronological order.
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+        let version = Bundle.main.versionString ?? "unknown"
+        let build = Bundle.main.buildString ?? "unknown"
         // GitCommitSHA is stamped into Info.plist by a build phase and reads
         // "unknown" when that phase is not wired up.
         let sha = Bundle.main.infoDictionary?["GitCommitSHA"] as? String ?? "unknown"
@@ -186,15 +218,18 @@ public final class DiagnosticLogger: Sendable {
         if let data = header.data(using: .utf8) {
             handle.write(data)
         }
+        // The file can already hold another process's lines, so start from its real size.
+        let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? UInt64) ?? 0
+        fileState.withLock { $0.size = FileSizeCount(bytes: size) }
 
         osLog.info("Diagnostic logging started: \(fileURL.path, privacy: .public)")
 
-        cleanupOldLogFiles(in: dir, keepCount: 5)
+        pruneOldLogFiles(in: dir)
     }
 
-    private func closeLogFile() {
-        fileHandleLock.withLock { handle in
-            if let handle {
+    func closeLogFile() {
+        fileState.withLock { state in
+            if let handle = state.handle {
                 let ts = Self.timestampStyle.format(Date())
                 let footer = "\n\(ts) [DiagnosticLogger] Diagnostic logging stopped\n"
                 if let data = footer.data(using: .utf8) {
@@ -202,39 +237,10 @@ public final class DiagnosticLogger: Sendable {
                 }
                 try? handle.close()
             }
-            handle = nil
+            state.handle = nil
+            state.url = nil
         }
-        currentLogFileLock.withLock { $0 = nil }
         osLog.info("Diagnostic logging stopped")
-    }
-
-    private func cleanupOldLogFiles(in directory: URL, keepCount: Int) {
-        writeQueue.async { [weak self] in
-            guard let self else { return }
-            do {
-                let files = try FileManager.default.contentsOfDirectory(
-                    at: directory,
-                    includingPropertiesForKeys: [.creationDateKey],
-                    options: .skipsHiddenFiles
-                )
-                let logFiles = files
-                    .filter { $0.pathExtension == "log" }
-                    .sorted { a, b in
-                        let dateA = (try? a.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
-                        let dateB = (try? b.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
-                        return dateA > dateB
-                    }
-
-                if logFiles.count > keepCount {
-                    for file in logFiles.dropFirst(keepCount) {
-                        try FileManager.default.removeItem(at: file)
-                        osLog.debug("Removed old log file: \(file.lastPathComponent, privacy: .public)")
-                    }
-                }
-            } catch {
-                osLog.warning("Failed to clean up old log files: \(error)")
-            }
-        }
     }
 
     // MARK: - Logging
@@ -265,9 +271,8 @@ public final class DiagnosticLogger: Sendable {
         guard let data = line.data(using: .utf8) else { return }
 
         writeQueue.async { [weak self] in
-            self?.fileHandleLock.withLock { handle in
-                handle?.write(data)
-            }
+            self?.fileState.withLock { $0.handle?.write(data) }
+            self?.rotateIfNeeded(afterWriting: UInt64(data.count))
         }
     }
 

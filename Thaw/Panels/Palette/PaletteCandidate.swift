@@ -5,12 +5,23 @@
 //  Copyright (Thaw) © 2026 Toni Förster
 //  Licensed under the GNU GPLv3
 
+import Algorithms
 import AppKit
 import Ifrit
 import MenuBarModel
+import ThawUI
+
+nonisolated extension SearchWeights {
+    /// The weighting used by the menu bar item palette
+    /// (PaletteCandidate), which matches three fields per item.
+    /// The slot names are metaphorical here: title carries the item's
+    /// display name, keywords its owning app, and description its
+    /// identity key, ordered so a name match outranks an app match, which
+    /// outranks a match on the raw identifier.
+    static let palette = SearchWeights(title: 0.3, keywords: 0.6, description: 1.0)
+}
 
 /// Match display names, owner names and identity keys so app-name queries and live AX titles still find items.
-/// The launcher shares SearchPresentation's panel, not the inspector's search policy.
 struct PaletteCandidate: Searchable {
     let item: MenuBarItem
     let displayName: String
@@ -41,30 +52,24 @@ struct PaletteCandidate: Searchable {
     static func matchableIdentityKey(_ key: String) -> String? {
         guard !key.isEmpty else { return nil }
         let title = key.split(separator: ":").last.map(String.init) ?? key
-        guard !isPlaceholderTitle(title) else { return nil }
+        guard !MenuBarItemTag.isGenericItemTitle(title) else { return nil }
         return key
-    }
-
-    /// Item-<digits>, the AX provider's stand-in for a nameless child.
-    private static func isPlaceholderTitle(_ title: String) -> Bool {
-        guard title.hasPrefix("Item-") else { return false }
-        let suffix = title.dropFirst("Item-".count)
-        return !suffix.isEmpty && suffix.allSatisfy(\.isNumber)
     }
 }
 
 // MARK: - Inventory
 
+@MainActor
 extension PaletteCandidate {
     /// Use the warm item cache, not an AX walk: application timeouts do not propagate to children, so hung publishers could stall hotkeys.
-    @MainActor
     static func inventory(from itemManager: MenuBarItemManager) -> [PaletteCandidate] {
         inventory(from: itemManager.itemCache)
     }
 
-    @MainActor
     static func inventory(from cache: MenuBarItemCache) -> [PaletteCandidate] {
-        let items = cache.managedItems.filter(\.isUserActionable)
+        // One candidate per item: an item caught mid-move can sit in two cached
+        // sections, and a second candidate would list and scroll the same row twice.
+        let items = cache.managedItems.filter(\.isUserActionable).uniqued(on: \.uniqueIdentifier)
         // Menu bar order breaks equal-rank ties left to right.
         let ordered = items.sorted { $0.bounds.minX < $1.bounds.minX }
         return ordered.map { item in
@@ -93,16 +98,9 @@ extension PaletteCandidate {
         let scored = matches.map { (item: candidates[$0.index], diffScore: $0.diffScore) }
 
         let needle = query.lowercased()
-        var prefixed = [(item: PaletteCandidate, diffScore: Double)]()
-        var rest = [(item: PaletteCandidate, diffScore: Double)]()
-        for entry in scored {
-            if entry.item.displayName.lowercased().hasPrefix(needle)
-                || entry.item.ownerName.lowercased().hasPrefix(needle)
-            {
-                prefixed.append(entry)
-            } else {
-                rest.append(entry)
-            }
+        let (rest, prefixed) = scored.partitioned {
+            $0.item.displayName.lowercased().hasPrefix(needle)
+                || $0.item.ownerName.lowercased().hasPrefix(needle)
         }
 
         return SearchRanker.sortedByRelevance(prefixed) + SearchRanker.sortedByRelevance(rest)

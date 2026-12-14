@@ -1,0 +1,1 @@
+../../../../../../../Thaw/MenuBar/Backends/StoreWritePermit.swift

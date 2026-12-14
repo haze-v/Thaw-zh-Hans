@@ -11,13 +11,13 @@ Thaw 3.0 runs on macOS 27, and Thaw 2.x runs on macOS 26 and, from 2.2, on macOS
     - [Clock and Control Center](#clock-and-control-center)
     - [Items pinned from Control Center](#items-pinned-from-control-center)
     - [Game Mode](#game-mode)
+    - [Wi-Fi, Bluetooth and Sound with the Native hiding method](#wi-fi-bluetooth-and-sound-with-the-native-hiding-method)
     - [Zoom and the Native hiding method](#zoom-and-the-native-hiding-method)
     - [Tray icons listed as `explorer.exe`](#tray-icons-listed-as-explorerexe)
     - [Recording and microphone indicators](#recording-and-microphone-indicators)
     - [Full screen](#full-screen)
     - [Very many apps running](#very-many-apps-running)
     - [Siri and voice](#siri-and-voice)
-    - [Clicks in Settings](#clicks-in-settings)
     - [Shortcuts and Focus](#shortcuts-and-focus)
     - [Live Activities](#live-activities)
     - [Apps that need their own update](#apps-that-need-their-own-update)
@@ -62,19 +62,23 @@ Some apps' menu bar items cannot be hidden independently with the current macOS 
 
 #### Apple's own items
 
-With the Standard hiding method, macOS hides Focus, AirDrop, Now Playing, Fast User Switching, Live Activities and the camera indicator whenever any other item is hidden, and never hides Time Machine or the Input menu. Choose the Native hiding method to keep them on the menu bar, or turn on **Replace Control Center items** in **Settings → Menu Bar Layout** to put Thaw icons in their place, which you can move and hide.
+With the Full hiding method, macOS hides Focus, AirDrop, Now Playing, Fast User Switching, Live Activities and the camera indicator whenever any other item is hidden, and never hides Time Machine or the Input menu. Choose the Native hiding method to keep them on the menu bar, or turn on **Replace Control Center items** in **Settings → Menu Bar Layout** to put Thaw icons in their place, which you can move and hide.
 
 #### Clock and Control Center
 
-macOS keeps these at the right end of the menu bar, and Thaw leaves them where macOS puts them. With the Standard hiding method you can still hide them by putting them in a hidden section. Siri isn't pinned, so you can move items to its right.
+macOS keeps these at the right end of the menu bar, and Thaw leaves them where macOS puts them. With the Full hiding method you can still hide them by putting them in a hidden section. Siri isn't pinned, so you can move items to its right.
 
 #### Items pinned from Control Center
 
-Home and other items pinned from Control Center leave the menu bar while Hidden is closed if you use the Standard hiding method. Layout marks them. Thaw can't keep them on the bar.
+Home and other items pinned from Control Center leave the menu bar while Hidden is closed if you use the Full hiding method. Layout marks them. Thaw can't keep them on the bar.
 
 #### Game Mode
 
 Its indicator stays on the menu bar whichever section you put it in.
+
+#### Wi-Fi, Bluetooth and Sound with the Native hiding method
+
+With the Native hiding method, Thaw hides Apple's Wi-Fi, Bluetooth and Sound by turning them off in Control Center's menu bar settings. They stay off while you show hidden items, so opening Hidden doesn't bring them back. To reach them from the menu bar, turn on **Replace Control Center items** in **Settings → Menu Bar Layout** and choose Wi-Fi, Bluetooth or Sound. Thaw then shows its own icons for them, which hide and show like any other item. Their menus are Thaw's own; Apple's are still in Control Center. [#1661](https://github.com/thaw-app/Thaw/issues/1661)
 
 #### Zoom and the Native hiding method
 
@@ -100,13 +104,11 @@ With about 240 apps, Thaw can't read the whole menu bar in time, so icons can go
 
 Siri doesn't run Thaw's actions when you ask by voice. The same actions work from Shortcuts and Spotlight.
 
-#### Clicks in Settings
-
-If switches in Settings stop responding, the window may be zoomed. Press ⌘0 to return to actual size. [#1244](https://github.com/thaw-app/Thaw/issues/1244), [#1265](https://github.com/thaw-app/Thaw/issues/1265)
-
 #### Shortcuts and Focus
 
-macOS 27 can hide the Shortcuts item at launch, and the Focus icon may not be visible to Thaw at all. Thaw cannot manage either one yet. [#1105](https://github.com/thaw-app/Thaw/issues/1105), [#1124](https://github.com/thaw-app/Thaw/issues/1124), [#1154](https://github.com/thaw-app/Thaw/issues/1154)
+macOS 27 can hide the Shortcuts item at launch, and Thaw cannot manage it yet. [#1105](https://github.com/thaw-app/Thaw/issues/1105), [#1154](https://github.com/thaw-app/Thaw/issues/1154)
+
+macOS can keep the Focus icon off the menu bar while items are hidden, whichever Focus is on, Sleep and Do Not Disturb included. Thaw can't bring Apple's icon back, but it can show its own Focus icon instead. When macOS is set to show Focus in the menu bar, **Settings → Menu Bar Layout** says **Focus is hidden** and offers **Show Focus**. You can also choose Focus under **Replace Control Center items**. [#1124](https://github.com/thaw-app/Thaw/issues/1124), [#1477](https://github.com/thaw-app/Thaw/issues/1477)
 
 #### Live Activities
 
@@ -118,7 +120,7 @@ An app built for the older menu bar can sit in the wrong place, refuse to hide, 
 
 #### Apps running outside `/Applications`
 
-While Thaw is running, the menu bar item of an app started from another folder, such as a build folder or a folder in your home directory, may not appear in the menu bar or the Thaw Bar. It comes back when you quit Thaw. To keep it while Thaw runs, move the app to `/Applications` and open it again. The item can take from a few seconds to a few minutes to appear. [#1374](https://github.com/thaw-app/Thaw/issues/1374)
+While Thaw is running, the menu bar item of an app started from another folder, such as a build folder or a folder in your home directory, may not appear in the menu bar or the Thaw Bar. It comes back when you quit Thaw. To keep it while Thaw runs, move the app to `/Applications` and open it again. The item can take from a few seconds to a few minutes to appear. Some apps keep the part that shows their icon in another folder whatever you do, as Synology Drive does in `~/Library/Application Support`. For those, choose the Native hiding method, which has no such limit. Layout shows a warning for an item macOS leaves off the menu bar this way. [#1374](https://github.com/thaw-app/Thaw/issues/1374), [#1326](https://github.com/thaw-app/Thaw/issues/1326)
 
 #### Items that show changing text
 
@@ -149,6 +151,14 @@ macOS 27 has its own switch for each app's menu bar items, separate from Thaw's 
 1. **System Settings → Menu Bar → Allow in Menu Bar → Thaw**.
 2. **General → Show Thaw icon** in Thaw's settings. To open them without the icon, see [Thaw's own icon is missing: how to open Settings](#thaws-own-icon-is-missing-how-to-open-settings).
 
+If both are on, the menu bar may be full. When macOS runs out of room, it shows its own arrow to the left of the items, and a newly installed Thaw gets no place for its icon. Thaw can't hide anything until the icon is there, so Layout stays empty and Thaw's settings say "The menu bar is full".
+
+1. Quit a few menu bar apps until macOS's arrow is gone. The Thaw icon can take a minute to appear.
+2. In **Menu Bar Layout**, move the items you don't need to Hidden.
+3. Open the apps you quit again.
+
+Related report: [#1766](https://github.com/thaw-app/Thaw/issues/1766).
+
 ## macOS 15 and 26 (Thaw 2.x)
 
 ### `brew` says thaw@beta does not run on this macOS
@@ -157,15 +167,7 @@ macOS 27 has its own switch for each app's menu bar items, separate from Thaw's 
 Error: thaw@beta: This cask does not run on macOS versions older than Golden Gate.
 ```
 
-The `thaw@beta` cask installs Thaw 2 betas on macOS 15 and 26, and Thaw 3 betas on macOS 27. If you see this error, Homebrew is reading the wrong macOS version. Run these in a new Terminal window:
-
-```sh
-brew update
-sw_vers
-brew config
-```
-
-`sw_vers` and the `macOS` line of `brew config` should show the same version. If they don't, add both outputs to [#1400](https://github.com/thaw-app/Thaw/issues/1400). Until it's sorted out, you can download Thaw from the [releases](https://github.com/thaw-app/Thaw/releases).
+The `thaw` and `thaw@beta` casks install Thaw 3, which needs macOS 27. On macOS 26, install Thaw 2 with `brew install thaw-app/tap/thaw@2`. On macOS 15, use `brew install thaw-app/tap/thaw@2-beta`.
 
 Your settings stay when you switch between casks, because they are not stored in the app. See [Versions and update channels](docs/VERSIONS.md).
 
@@ -401,7 +403,8 @@ Fix:
 4. Enable **Settings → Advanced → Diagnostics → Enable diagnostic logging**, reproduce the issue, and attach the log from **Reveal Logs in Finder**.
 5. Use the [bug report template](https://github.com/thaw-app/Thaw/issues/new/choose). Reports without enough detail to reproduce may be closed until more information is provided.
 6. Issues are English only. Machine translation (AI or any other tool) is accepted.
-7. Thaw is free and run by a small team with limited time, so reports with clear steps and logs are looked at first. Issues that lack the requested details, or get no reply after two follow-ups from us, are closed. Issues with no activity are marked stale after 10 days and closed after about 14, unless they are labelled `blocked`, `parked`, `help wanted` or `keep open`. A closed issue can be reopened with the missing details.
+7. Thaw is free and run by a small team with limited time, so reports with clear steps and logs are looked at first. Issues that lack the requested details, or get no reply after two follow-ups from us, are closed. Issues with no activity are marked stale after 14 days and closed after about 21, unless they are labelled `accessibility`, `blocked`, `parked`, `help wanted` or `keep open`. A closed issue can be reopened with the missing details.
+8. Accessibility problems, such as something VoiceOver can't read or a control the keyboard can't reach, go in the [accessibility form](https://github.com/thaw-app/Thaw/issues/new?template=4-accessibility.yml) and don't need a log. See [Accessibility](ACCESSIBILITY.md).
 
 If a reset looks like the answer, [Reset or uninstall](docs/RESET_AND_UNINSTALL.md) lists the options from smallest to largest.
 

@@ -8,8 +8,8 @@
 import SwiftUI
 import ThawUI
 
-/// The "Global" half of DisplaySettingsPane: a template of the same
-/// controls every display has, plus the Apply-to-All broadcast.
+/// The Template tab of DisplaySettingsPane: the template new displays start
+/// from (Thaw Bar settings and spacing), plus the Apply-to-All broadcast.
 ///
 /// Editing the template writes only displaySettings.globalConfiguration, so
 /// the section binds directly without a draft dictionary. The exception is
@@ -35,8 +35,34 @@ extension DisplaySettingsPane {
         let activeProfileName: String?
     }
 
-    /// Renders the spacing controls at the top of the Displays pane. Edits
-    /// stage on displaySettings.globalConfiguration; Apply broadcasts it.
+    /// The template's Thaw Bar settings. The shortcut placement is app-wide, so it stays on the Thaw Bar page.
+    var templateThawBarControls: some View {
+        ThawBarConfigurationControls(
+            alwaysShowHiddenItems: displaySettings.binding(for: .template, \.alwaysShowHiddenItems) { $0.withAlwaysShowHiddenItems($1) },
+            useThawBar: displaySettings.binding(for: .template, \.useThawBar) { $0.withUseThawBar($1) },
+            location: displaySettings.binding(for: .template, \.thawBarLocation) { $0.withThawBarLocation($1) },
+            layout: displaySettings.binding(for: .template, \.thawBarLayout) { $0.withThawBarLayout($1) },
+            gridColumns: displaySettings.binding(for: .template, \.gridColumns) { $0.withGridColumns($1) },
+            itemScale: displaySettings.binding(for: .template, \.thawBarItemScale) { $0.withThawBarItemScale($1) },
+            itemSpacing: displaySettings.binding(for: .template, \.thawBarItemSpacing) { $0.withThawBarItemSpacing($1) },
+            trimsItemMargins: displaySettings.binding(for: .template, \.thawBarTrimsItemMargins) { $0.withThawBarTrimsItemMargins($1) },
+            useThawBarForAlwaysHidden: displaySettings.globalConfiguration.useThawBarForAlwaysHidden
+                && appState.settings.layout.isAlwaysHiddenSectionEnabled,
+            context: .globalTemplate
+        ) {
+            // The same switch as each display's, so the controls it shows can be turned off here too.
+            if !displaySettings.globalConfiguration.useThawBar, appState.settings.layout.isAlwaysHiddenSectionEnabled {
+                Toggle(
+                    "Open Always Hidden in the \(Constants.displayName) Bar",
+                    isOn: displaySettings.binding(for: .template, \.useThawBarForAlwaysHidden) { $0.withUseThawBarForAlwaysHidden($1) }
+                )
+                .annotation("Hidden items still show in the menu bar. Showing Always Hidden there would open Hidden too.")
+            }
+        }
+    }
+
+    /// The template's spacing and the Apply-to-All button. Edits stage on
+    /// displaySettings.globalConfiguration; Apply broadcasts it.
     @ViewBuilder
     func globalSection() -> some View {
         globalSpacingRow()
@@ -52,10 +78,16 @@ extension DisplaySettingsPane {
         } label: {
             Text("All displays")
         }
-        .annotation(
-            "Apply the global template above to every connected and previously-seen display.",
-            more: "Newly connected displays are also seeded from this template."
-        )
+        .annotation(applyAllAnnotation)
+    }
+
+    /// The full relaunch warning is on the Spacing tab; this only says when it applies.
+    private var applyAllAnnotation: LocalizedStringResource {
+        if displaySettings.spacingApplyMode == .writeOnly {
+            "Replaces the settings of every display Thaw knows with this template. If the spacing in use changes, apps show it the next time they start."
+        } else {
+            "Replaces the settings of every display Thaw knows with this template. If the spacing in use changes, apps with menu bar items restart, as described under Spacing."
+        }
     }
 
     /// Spacing slider for the Global template. Uses a sentinel draft key so
@@ -99,12 +131,8 @@ extension DisplaySettingsPane {
         }
     }
 
-    private var globalSpacingAnnotation: LocalizedStringKey {
-        if displaySettings.spacingApplyMode == .writeOnly {
-            "Applying writes the new spacing without restarting apps; the new spacing appears the next time each menu bar app starts."
-        } else {
-            "Applying briefly relaunches apps with menu bar items so they pick up the new spacing."
-        }
+    private var globalSpacingAnnotation: LocalizedStringResource {
+        "The spacing new displays start with. To use it on the displays you have, apply the template."
     }
 
     /// Returns true when the Apply-to-All button should be enabled. The
@@ -122,112 +150,49 @@ extension DisplaySettingsPane {
 
     // MARK: - Global Apply Confirmation
 
-    /// Routes the Apply-to-All button through the confirmation alert when a
-    /// profile is active. When no profile is active, the broadcast still
-    /// asks for confirmation because it overwrites every per-display entry,
-    /// which is destructive.
+    /// Routes the Apply-to-All button through the confirmation alert. It always asks, even with spacing
+    /// confirmations off, because it overwrites every display's own settings.
     private func requestGlobalApply() {
         let displayCount = displaySettings.displays.count
         let activeID = appState.profileManager.activeProfileID
-
-        // Confirmations disabled: broadcast directly, saving to the chosen
-        // profile target instead of staging the alert.
-        if !displaySettings.confirmSpacingRelaunch {
-            commitGlobalApplyWithoutConfirmation(activeProfileID: activeID)
-            return
-        }
-
         let activeName = activeID.flatMap { id in
             appState.profileManager.profiles.first(where: { $0.id == id })?.name
         }
-        pendingGlobalApply = PendingGlobalApply(
+        let pending = PendingGlobalApply(
             displayCount: displayCount,
             activeProfileID: activeID,
             activeProfileName: activeName
         )
-    }
-
-    /// Pushes the global template to every known display via the manager's
-    /// broadcast helper. The Combine sink in DisplaySettingsManager picks
-    /// the resulting configurations change up and drives the relaunch wave
-    /// for the active display on the next main-queue dispatch.
-    private func commitGlobalApply() {
-        displaySettings.applyGlobalToAllKnownDisplays()
-    }
-
-    /// Broadcasts the global template and, when a profile is active,
-    /// persists it to the profile target chosen by
-    /// unconfirmedSpacingProfileScope. Used when confirmations are disabled;
-    /// mirrors the globalConfirmationButtons actions including rollback.
-    private func commitGlobalApplyWithoutConfirmation(activeProfileID: UUID?) {
-        let previousConfigurations = displaySettings.configurations
-        commitGlobalApply()
-        guard let id = activeProfileID else { return }
-        do {
-            switch displaySettings.unconfirmedSpacingProfileScope {
-            case .activeProfile:
-                try appState.profileManager.updateProfile(
-                    id: id,
-                    scope: .configurationOnly,
-                    appState: appState
-                )
-            case .allProfiles:
-                try appState.profileManager.updateAllProfilesGlobalConfiguration(
-                    displaySettings.globalConfiguration,
-                    propagateToDisplays: true
-                )
-            }
-        } catch {
-            displaySettings.configurations = previousConfigurations
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    @ViewBuilder
-    func globalConfirmationButtons(for pending: PendingGlobalApply) -> some View {
-        if pending.activeProfileID != nil {
-            Button(String(localized: "Update Active Profile"), role: .destructive) {
-                if let id = pending.activeProfileID {
-                    // Snapshot the previous configurations so a save failure
-                    // can roll the live state back rather than leaving the
-                    // broadcast applied without a matching profile entry,
-                    // which the next reapply would revert.
-                    let previousConfigurations = displaySettings.configurations
-                    commitGlobalApply()
-                    do {
-                        try appState.profileManager.updateProfile(
-                            id: id,
-                            scope: .configurationOnly,
-                            appState: appState
-                        )
-                    } catch {
-                        displaySettings.configurations = previousConfigurations
-                        errorMessage = error.localizedDescription
-                    }
-                } else {
-                    commitGlobalApply()
-                }
-            }
-            Button(String(localized: "Update All Profiles"), role: .destructive) {
-                let previousConfigurations = displaySettings.configurations
-                commitGlobalApply()
-                do {
-                    try appState.profileManager.updateAllProfilesGlobalConfiguration(
-                        displaySettings.globalConfiguration,
-                        propagateToDisplays: true
-                    )
-                } catch {
-                    displaySettings.configurations = previousConfigurations
-                    errorMessage = error.localizedDescription
-                }
-            }
-            Button(String(localized: "Cancel"), role: .cancel) { /* The dialog dismisses itself; cancelling needs no other work. */ }
+        if let answer = confirmations.template {
+            answerGlobalApply(pending, with: answer(pending))
         } else {
-            Button(String(localized: "Apply"), role: .destructive) {
-                commitGlobalApply()
-            }
-            Button(String(localized: "Cancel"), role: .cancel) { /* The dialog dismisses itself; cancelling needs no other work. */ }
+            pendingGlobalApply = pending
         }
+    }
+
+    /// Pushes the global template to every known display and saves it to the profiles the scope names.
+    /// A failed save rolls the live state back, since the next reapply would revert a template no profile holds.
+    private func commitGlobalApply(savingTo scope: SpacingProfileSaveScope? = nil, activeProfileID: UUID? = nil) {
+        commit(DisplayProfileCommit(change: .template(displaySettings.globalConfiguration), scope: scope, activeProfileID: activeProfileID))
+    }
+
+    /// What each button of the template alert does.
+    func answerGlobalApply(_ pending: PendingGlobalApply, with choice: ConfirmationChoice) {
+        switch choice {
+        case .updateActiveProfile:
+            commitGlobalApply(savingTo: .activeProfile, activeProfileID: pending.activeProfileID)
+        case .updateAllProfiles:
+            commitGlobalApply(savingTo: .allProfiles, activeProfileID: pending.activeProfileID)
+        case .apply:
+            commitGlobalApply()
+        case .cancel:
+            // The dialog dismisses itself; cancelling needs no other work.
+            break
+        }
+    }
+
+    func globalConfirmationButtons(for pending: PendingGlobalApply) -> some View {
+        profileConfirmationButtons(hasActiveProfile: pending.activeProfileID != nil) { answerGlobalApply(pending, with: $0) }
     }
 
     func globalConfirmationMessage(for pending: PendingGlobalApply) -> String {

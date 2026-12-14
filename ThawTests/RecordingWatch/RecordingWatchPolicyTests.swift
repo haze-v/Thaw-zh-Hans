@@ -134,4 +134,22 @@ struct RecordingWatchPolicyTests {
         #expect(!RecordingActivity(isCameraInUse: true).isIdle)
         #expect(!RecordingActivity(microphoneUsers: [user(42, "Zoom")]).isIdle)
     }
+
+    // MARK: - Alerts switch
+
+    @Test("The alerts follow the saved switch while they are available")
+    func alertsFollowTheSwitch() {
+        #expect(RecordingWatchPolicy.alertsAvailable)
+        #expect(RecordingWatchPolicy.alertsOn(saved: true))
+        #expect(!RecordingWatchPolicy.alertsOn(saved: true, available: false))
+        #expect(RecordingWatchPolicy.alertsOn(saved: true, available: true))
+        #expect(!RecordingWatchPolicy.alertsOn(saved: false, available: true))
+    }
+
+    @Test("The devices are read for the alerts or for Zen Mode, and not for neither")
+    func samplesForEitherUse() {
+        #expect(RecordingWatchPolicy.shouldSample(alerts: false, zenMode: true))
+        #expect(RecordingWatchPolicy.shouldSample(alerts: true, zenMode: false))
+        #expect(!RecordingWatchPolicy.shouldSample(alerts: false, zenMode: false))
+    }
 }

@@ -18,7 +18,7 @@ nonisolated extension SearchIndex {
             pane: .menuBarAppearance,
             section: "Screen corners",
             keywords: ["corners", "rounded", "radius", "screen", "display"],
-            property: .general("roundScreenCorners")
+            property: .appearance("roundScreenCorners")
         ),
         SearchEntry(
             id: "appearance.isDynamic",
@@ -27,6 +27,15 @@ nonisolated extension SearchIndex {
             pane: .menuBarAppearance,
             keywords: ["dynamic", "light", "dark", "appearance", "mode"],
             property: nil
+        ),
+        SearchEntry(
+            id: "appearance.showLookOnBuiltInDisplayOnly",
+            title: "Built-in display only",
+            descriptionText: String(localized: "Other displays keep the standard menu bar."),
+            pane: .menuBarAppearance,
+            keywords: ["built-in", "display", "external", "monitor", "screen", "MacBook", "notch"],
+            property: .appearance("showLookOnBuiltInDisplayOnly"),
+            needsBuiltInDisplayOffer: true
         ),
         SearchEntry(
             id: "appearance.background",

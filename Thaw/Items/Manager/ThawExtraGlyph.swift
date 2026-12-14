@@ -17,7 +17,7 @@ import MenuBarModel
 enum ThawExtraGlyph {
     /// slotFolder is where Thaw writes the icons it hands its slots.
     static func image(for item: MenuBarItem, slotFolder: URL = ItemStandInSlot.folder) -> NSImage? {
-        guard case let .string(bundleID) = item.tag.namespace else { return nil }
+        guard let bundleID = item.tag.namespace.bundleIdentifier else { return nil }
         if let slot = ItemStandInSlot(bundleIdentifier: bundleID) {
             return slotImage(slot, in: slotFolder)
         }
@@ -25,7 +25,7 @@ enum ThawExtraGlyph {
         guard bundleID.hasPrefix(prefix),
               let standIn = SystemExtraStandIn(rawValue: String(bundleID.dropFirst(prefix.count)))
         else { return nil }
-        let image = (standIn == .airDrop ? airDropSymbol() : nil)
+        let image = privateSymbolName(for: standIn).flatMap(SystemModuleGlyph.privateSymbol)
             ?? NSImage(systemSymbolName: symbolName(for: standIn), accessibilityDescription: nil)
         image?.isTemplate = true
         return image
@@ -34,7 +34,7 @@ enum ThawExtraGlyph {
     /// Whether an item is one of Thaw's stand-ins. Their images are bare symbols with
     /// no margin of their own, so previews draw them at their own size, not tile-filling.
     nonisolated static func isStandIn(_ tag: MenuBarItemTag) -> Bool {
-        guard case let .string(bundleID) = tag.namespace else { return false }
+        guard let bundleID = tag.namespace.bundleIdentifier else { return false }
         return SystemExtraStandIn.owns(bundleIdentifier: bundleID) || ItemStandInSlot(bundleIdentifier: bundleID) != nil
     }
 
@@ -57,11 +57,13 @@ enum ThawExtraGlyph {
             ?? "questionmark.circle"
     }
 
-    /// AirDrop's own glyph is a private system symbol; see AirDropGlyph in
-    /// ThawExtraHelper.
-    private static func airDropSymbol() -> NSImage? {
-        let selector = NSSelectorFromString("imageWithPrivateSystemSymbolName:accessibilityDescription:")
-        guard NSImage.responds(to: selector) else { return nil }
-        return NSImage.perform(selector, with: "airdrop", with: nil)?.takeUnretainedValue() as? NSImage
+    /// AirDrop's and Bluetooth's own glyphs are private system symbols; see
+    /// PrivateSymbolGlyph in ThawExtraHelper.
+    private static func privateSymbolName(for standIn: SystemExtraStandIn) -> String? {
+        switch standIn {
+        case .airDrop: "airdrop"
+        case .bluetooth: "bluetooth"
+        default: nil
+        }
     }
 }

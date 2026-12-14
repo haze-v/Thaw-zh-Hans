@@ -1,0 +1,1 @@
+../../../../../../../Thaw/Items/Model/RunningApplicationSnapshot.swift

@@ -10,14 +10,16 @@ import Combine
 import MenuBarModel
 import Observation
 import ThawAXCore
+import ThawAXProvider
 import ThawCapture
 
 /// Covers Finder's menu titles while the desktop is focused, with a strip
 /// matching the bar. Unlike hideApplicationMenus(manual:), it neither steals
 /// focus nor puts Thaw in the Dock.
 ///
-/// The panel sits at .mainMenu + 1, eats clicks, and has sharingType = .none so
-/// Thaw's capture loop never re-ingests it. Its fill is MenuBarBackdrop's
+/// The panel sits at .mainMenu + 1 and eats clicks. Screenshots see it; Thaw's
+/// captures don't, since they stop below that level or exclude its own windows.
+/// Its fill is MenuBarBackdrop's
 /// composite of what is behind the transparent bar, since a solid average
 /// reads as a patch; the average is only the fallback until a capture lands.
 @MainActor
@@ -29,17 +31,19 @@ final class ApplicationMenuCover {
     /// notification, so this polls, but only while Finder is frontmost.
     static let pollInterval: TimeInterval = 0.4
 
-    private weak var appState: AppState?
+    private weak var menuBarManager: MenuBarManager?
 
-    private var advancedSettings: AdvancedSettings?
+    private var generalSettings: GeneralSettings?
     private var cancellables = Set<AnyCancellable>()
 
     /// Reused while a new capture is pending, so the fallback fill never
     /// flashes as a black square.
     private var lastBackdrop: CGImage?
 
-    /// Installed only while Finder is frontmost.
+    /// Installed only while Finder is frontmost and the displays are awake.
     private var pollCancellable: AnyCancellable?
+
+    @ObservationIgnored private let idleGate: IdleGate
 
     private var panel: NSPanel?
     private var lastState: DesktopFocusState = .notFinder
@@ -49,21 +53,32 @@ final class ApplicationMenuCover {
     private var captureTask: Task<Void, Never>?
 
     var isEnabled: Bool {
-        advancedSettings?.enableDesktopMenuHiding ?? false
+        generalSettings?.enableDesktopMenuHiding ?? false
     }
 
-    func performSetup(with appState: AppState) {
-        self.appState = appState
-        advancedSettings = appState.settings.advanced
-        cancellables = [observeSettingFlips(), observeAverageColors(), observeActivation()]
+    init(idleGate: IdleGate = .shared) {
+        self.idleGate = idleGate
+    }
+
+    func performSetup(general: GeneralSettings, menuBarManager: MenuBarManager) {
+        self.menuBarManager = menuBarManager
+        generalSettings = general
+        cancellables = [observeSettingFlips(), observeAverageColors(), observeActivation(), observeIdleGate()]
         update()
+    }
+
+    /// Stops the poll while the displays sleep, and looks again at once when they wake.
+    private func observeIdleGate() -> AnyCancellable {
+        idleGate.subscribe { [weak self] _ in
+            self?.update()
+        }
     }
 
     /// Observes the property rather than defaults, so the pane, a thaw:// flip
     /// and a profile apply are all caught.
     private func observeSettingFlips() -> AnyCancellable {
-        guard let advanced = advancedSettings else { return AnyCancellable { /* Nothing was observed, so there is nothing to cancel. */ } }
-        return advanced.observe(\.enableDesktopMenuHiding) { [weak self] _ in
+        guard let general = generalSettings else { return AnyCancellable { /* Nothing was observed, so there is nothing to cancel. */ } }
+        return general.observe(\.enableDesktopMenuHiding) { [weak self] _ in
             self?.update()
         }
     }
@@ -72,7 +87,7 @@ final class ApplicationMenuCover {
     /// appearance changes all also change what is behind the bar.
     private func observeAverageColors() -> AnyCancellable {
         let task = Task { @MainActor [weak self] in
-            guard let menuBarManager = self?.appState?.menuBarManager else {
+            guard let menuBarManager = self?.menuBarManager else {
                 return
             }
             let changes = Observations { menuBarManager.averageColors }
@@ -85,26 +100,12 @@ final class ApplicationMenuCover {
     }
 
     private func observeActivation() -> AnyCancellable {
-        let (stream, continuation) = AsyncStream<Void>.makeStream()
-        let center = NSWorkspace.shared.notificationCenter
-        let observer = center.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            continuation.yield()
+        let task = NSWorkspace.shared.notificationCenter.eventsTask(
+            named: NSWorkspace.didActivateApplicationNotification
+        ) { [weak self] in
+            self?.update()
         }
-
-        let task = Task { @MainActor [weak self] in
-            defer { center.removeObserver(observer) }
-            for await _ in stream {
-                self?.update()
-            }
-        }
-        return AnyCancellable {
-            continuation.finish()
-            task.cancel()
-        }
+        return AnyCancellable { task.cancel() }
     }
 
     // MARK: Reconciliation
@@ -138,7 +139,7 @@ final class ApplicationMenuCover {
     }
 
     private func updatePolling(frontmostIsFinder: Bool) {
-        guard isEnabled, frontmostIsFinder else {
+        guard isEnabled, frontmostIsFinder, idleGate.mayRunIdleWork else {
             pollCancellable = nil
             return
         }
@@ -195,7 +196,7 @@ final class ApplicationMenuCover {
             return
         }
         let isNew = panel == nil
-        let panel = panel ?? makePanel()
+        let panel = panel ?? Self.makePanel()
         self.panel = panel
 
         if panel.frame != rect {
@@ -233,7 +234,7 @@ final class ApplicationMenuCover {
 
         captureTask = Task { @MainActor [weak self] in
             // A window-server composite, so the recording indicator never lights.
-            let image = await self?.appState?.menuBarManager.backdrop.capture(cgRect)
+            let image = await self?.menuBarManager?.backdrop.capture(cgRect)
             guard !Task.isCancelled,
                   let self,
                   let image,
@@ -254,7 +255,7 @@ final class ApplicationMenuCover {
     /// indistinguishable from the bar itself.
     private func fillColor() -> NSColor {
         guard let displayID = NSScreen.screenWithActiveMenuBar?.displayID ?? NSScreen.main?.displayID,
-              let info = appState?.menuBarManager.averageColors[displayID],
+              let info = menuBarManager?.averageColors[displayID],
               let color = NSColor(cgColor: info.color)
         else {
             // Without a sample, the window background still adapts to the
@@ -264,9 +265,10 @@ final class ApplicationMenuCover {
         return color
     }
 
-    private func makePanel() -> NSPanel {
+    static func makePanel() -> NSPanel {
         // Absorbs clicks so a covered title cannot be opened blind.
-        let panel = NSPanel.menuBarOverlay(opaque: true, absorbsClicks: true)
+        // Screenshots see it, or they would show the menus this hides. Thaw's own captures leave it out.
+        let panel = NSPanel.menuBarOverlay(opaque: true, absorbsClicks: true, sharingType: .readOnly)
         let content = NSView()
         content.wantsLayer = true
         panel.contentView = content

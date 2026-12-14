@@ -56,6 +56,43 @@ actor DisplayStripCaptureSession {
 
     func capture(key: Key, visibilityGeneration: UInt64, filter: sending SCContentFilter, configuration: sending SCStreamConfiguration) async throws -> CGImage {
         guard ScreenCapture.isCaptureUITicketCurrent(visibilityGeneration) else { throw CancellationError() }
+        let session = try reusableOrNewSession(key: key, visibilityGeneration: visibilityGeneration, filter: filter, configuration: configuration)
+        renewLease(session)
+        let revision = session.version.configuration
+        let ready = session.started
+        let deadline = ContinuousClock.now.advanced(by: ScreenCapture.screenshotTimeout)
+        do {
+            try await withAbandoningTimeout(ScreenCapture.screenshotTimeout) {
+                try await ready.value
+            }
+            let framed = try await pollUntil(every: .milliseconds(16), deadline: deadline) {
+                try Task.checkCancellation()
+                guard ScreenCapture.isCaptureUITicketCurrent(visibilityGeneration), sessions[key.displayID] === session, session.version.matchesConfiguration(revision) else { throw CancellationError() }
+                let snapshot = session.captor.latestCompleteFrame()
+                guard !snapshot.stopped else { throw CaptureStopped() }
+                return snapshot.image != nil
+            }
+            guard framed else { throw TaskTimeoutError() }
+            // Settle after the first complete frame, even for slow initial delivery or warm requests.
+            try await Task.sleep(for: ScreenCapture.stripSettleWindow)
+            try Task.checkCancellation()
+            guard ScreenCapture.isCaptureUITicketCurrent(visibilityGeneration), sessions[key.displayID] === session, session.version.matchesConfiguration(revision) else { throw CancellationError() }
+            let snapshot = session.captor.latestCompleteFrame()
+            guard !snapshot.stopped, let image = snapshot.image else { throw CaptureStopped() }
+            renewLease(session)
+            return image
+        } catch is CancellationError {
+            // Cancellation leaves the session for other consumers; its idle lease retires it if none remain.
+            throw CancellationError()
+        } catch {
+            if sessions[key.displayID] === session, session.version.matchesConfiguration(revision) {
+                retire(session, reason: "capture failed")
+            }
+            throw error
+        }
+    }
+
+    private func reusableOrNewSession(key: Key, visibilityGeneration: UInt64, filter: sending SCContentFilter, configuration: sending SCStreamConfiguration) throws -> Session {
         let session: Session
         if let existing = sessions[key.displayID], existing.visibilityGeneration == visibilityGeneration, !existing.captor.latestCompleteFrame().stopped {
             session = existing
@@ -83,42 +120,7 @@ actor DisplayStripCaptureSession {
             sessions[key.displayID] = session
             ScreenCapture.diagLog.info("StripSession: start display=\(key.displayID) exclusions=\(key.excludedWindowIDs.count)")
         }
-        renewLease(session)
-        let revision = session.version.configuration
-        let ready = session.started
-        let deadline = ContinuousClock.now.advanced(by: ScreenCapture.screenshotTimeout)
-        do {
-            try await withAbandoningTimeout(ScreenCapture.screenshotTimeout) {
-                try await ready.value
-            }
-            while true {
-                try Task.checkCancellation()
-                guard ScreenCapture.isCaptureUITicketCurrent(visibilityGeneration), sessions[key.displayID] === session, session.version.matchesConfiguration(revision) else { throw CancellationError() }
-                let snapshot = session.captor.latestCompleteFrame()
-                guard !snapshot.stopped else { throw CaptureStopped() }
-                if snapshot.image != nil {
-                    break
-                }
-                guard ContinuousClock.now < deadline else { throw TaskTimeoutError() }
-                try await Task.sleep(for: .milliseconds(16))
-            }
-            // Settle after the first complete frame, even for slow initial delivery or warm requests.
-            try await Task.sleep(for: ScreenCapture.stripSettleWindow)
-            try Task.checkCancellation()
-            guard ScreenCapture.isCaptureUITicketCurrent(visibilityGeneration), sessions[key.displayID] === session, session.version.matchesConfiguration(revision) else { throw CancellationError() }
-            let snapshot = session.captor.latestCompleteFrame()
-            guard !snapshot.stopped, let image = snapshot.image else { throw CaptureStopped() }
-            renewLease(session)
-            return image
-        } catch is CancellationError {
-            // Cancellation leaves the session for other consumers; its idle lease retires it if none remain.
-            throw CancellationError()
-        } catch {
-            if sessions[key.displayID] === session, session.version.matchesConfiguration(revision) {
-                retire(session, reason: "capture failed")
-            }
-            throw error
-        }
+        return session
     }
 
     func retireBeforeVisibilityGeneration(_ generation: UInt64) {

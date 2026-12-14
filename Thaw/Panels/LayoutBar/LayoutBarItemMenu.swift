@@ -7,30 +7,7 @@
 
 import AppKit
 import MenuBarModel
-
-/// Closure actions keep menu construction together; nonisolated permits overriding NSMenuItem initializers.
-/// Actions run on the main thread, so run asserts MainActor isolation rather than hopping.
-final nonisolated class ClosureMenuItem: NSMenuItem {
-    private let handler: @MainActor () -> Void
-
-    init(title: String, isEnabled: Bool = true, handler: @escaping @MainActor () -> Void) {
-        self.handler = handler
-        super.init(title: title, action: #selector(run), keyEquivalent: "")
-        target = self
-        self.isEnabled = isEnabled
-    }
-
-    @available(*, unavailable)
-    required init(coder _: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    @objc private func run() {
-        // Copy the closure to avoid sending non-Sendable self into the isolated region.
-        let handler = handler
-        MainActor.assumeIsolated { handler() }
-    }
-}
+import ThawUI
 
 /// Actions live here, properties in LayoutBarItemInspector; alert-reveal state is shared for direct right-click access.
 /// Item views use mouse input for dragging, so groups use right-click; the settings list provides keyboard access.
@@ -61,58 +38,69 @@ enum LayoutBarItemMenu {
 
         switch subject {
         case let .item(item):
-            if let group = groups.first(where: { group in
-                group.memberIndices.contains { index in
-                    orderedItems.indices.contains(index) && orderedItems[index].tag == item.tag
-                }
-            }) {
-                addMemberEntries(
-                    to: menu,
-                    item: item,
-                    group: group,
-                    orderedItems: orderedItems,
-                    manager: manager,
-                    folders: appState.groupFolders
-                )
-            } else {
-                addNonMemberEntries(
-                    to: menu,
-                    item: item,
-                    groups: groups,
-                    orderedItems: orderedItems,
-                    section: section,
-                    manager: manager
-                )
-            }
+            addGroupingEntries(to: menu, item: item, groups: groups, orderedItems: orderedItems, section: section, appState: appState)
         case let .group(group):
-            addGroupEntries(
-                to: menu,
-                group: group,
-                orderedItems: orderedItems,
-                manager: manager,
-                folders: appState.groupFolders
-            )
+            addGroupEntries(to: menu, group: group, orderedItems: orderedItems, manager: manager, folders: appState.groupFolders, undoManager: appState.layoutUndo)
         }
 
         if case let .item(item) = subject {
-            addAlertRevealEntry(to: menu, item: item)
+            addItemSwitchEntries(to: menu, item: item)
         }
 
         return menu.items.isEmpty ? nil : menu
     }
 
-    /// Per-item temporary reveal is available on the same backend as this menu.
-    private static func addAlertRevealEntry(to menu: NSMenu, item: MenuBarItem) {
+    /// Only the item's group entries, for the Layout window's editor.
+    static func groupMenu(for item: MenuBarItem, section: MenuBarSection.Name, orderedItems: [MenuBarItem], appState: AppState) -> NSMenu? {
+        let menu = NSMenu()
+        let groups = appState.itemGroupManager.resolvedGroups(for: orderedItems)
+        addGroupingEntries(to: menu, item: item, groups: groups, orderedItems: orderedItems, section: section, appState: appState)
+        return menu.items.isEmpty ? nil : menu
+    }
+
+    /// The group the item is in, if any.
+    static func group(of item: MenuBarItem, in groups: [ResolvedGroup], orderedItems: [MenuBarItem]) -> ResolvedGroup? {
+        groups.first { group in
+            group.memberIndices.contains { index in
+                orderedItems.indices.contains(index) && orderedItems[index].tag == item.tag
+            }
+        }
+    }
+
+    private static func addGroupingEntries(
+        to menu: NSMenu,
+        item: MenuBarItem,
+        groups: [ResolvedGroup],
+        orderedItems: [MenuBarItem],
+        section: MenuBarSection.Name,
+        appState: AppState
+    ) {
+        let manager = appState.itemGroupManager
+        if let group = group(of: item, in: groups, orderedItems: orderedItems) {
+            addMemberEntries(to: menu, item: item, group: group, orderedItems: orderedItems, manager: manager, folders: appState.groupFolders, undoManager: appState.layoutUndo)
+        } else {
+            addNonMemberEntries(to: menu, item: item, groups: groups, orderedItems: orderedItems, manager: manager, folders: appState.groupFolders, undoManager: appState.layoutUndo)
+        }
+    }
+
+    /// The item's own switches: reveal when its icon changes, and its name and details on hover.
+    private static func addItemSwitchEntries(to menu: NSMenu, item: MenuBarItem) {
         if !menu.items.isEmpty {
             menu.addItem(.separator())
         }
         let identifier = item.tag.tagIdentifier
         let isEnabled = MenuBarItemAlertReveals.contains(identifier)
-        let entry = ClosureMenuItem(title: String(localized: "Reveal When Its Icon Changes")) {
+        let entry = ClosureMenuItem(title: String(localized: "Show When Its Icon Changes")) {
             MenuBarItemAlertReveals.setEnabled(!isEnabled, for: identifier)
         }
         entry.state = isEnabled ? .on : .off
         menu.addItem(entry)
+        let showsOnHover = MenuBarItemHoverReadouts.isOn(for: identifier)
+        let hoverEntry = ClosureMenuItem(title: String(localized: "Show Name and Details on Hover")) {
+            MenuBarItemHoverReadouts.setOn(!showsOnHover, for: identifier)
+        }
+        hoverEntry.state = showsOnHover ? .on : .off
+        menu.addItem(hoverEntry)
     }
 
     private static func addItemEntries(
@@ -124,8 +112,14 @@ enum LayoutBarItemMenu {
         if let onRename {
             menu.addItem(ClosureMenuItem(title: String(localized: "Rename…"), handler: onRename))
         }
-        if let override = appState.itemManager.appWideOverride(for: item, appState: appState) {
-            addSplitAppEntries(to: menu, item: item, override: override, appState: appState)
+        if let appWide = LayoutAppWideMoves.make(for: item, appState: appState) {
+            menu.addItem(ClosureMenuItem(title: appWide.note, isEnabled: false) {
+                // A note, not a command: the item is disabled and never runs this.
+            })
+            for move in appWide.moves {
+                menu.addItem(ClosureMenuItem(title: move.title, handler: move.run))
+            }
+            menu.addItem(.separator())
         }
         menu.addItem(moveEntry(for: item, appState: appState))
         menu.addItem(
@@ -137,35 +131,10 @@ enum LayoutBarItemMenu {
             ClosureMenuItem(title: String(localized: "Set Shortcut…")) {
                 SettingsSearchNavigation.selectSidebarPane(.hotkeys, navigationState: appState.navigationState)
                 appState.prepareSettingsPresentation()
-                appState.activate(withPolicy: .regular)
+                appState.activate(withPolicy: appState.userWindowActivationPolicy)
                 appState.openWindow(.settings)
             }
         )
-    }
-
-    /// Explain where app-wide hiding puts the item and offer to move all siblings together.
-    private static func addSplitAppEntries(
-        to menu: NSMenu,
-        item: MenuBarItem,
-        override: AppWideOverride,
-        appState: AppState
-    ) {
-        let appName = item.sourceApplication?.localizedName ?? item.displayName
-        menu.addItem(ClosureMenuItem(title: override.menuNote(appName: appName), isEnabled: false) {
-            // A note, not a command: the item is disabled and never runs this.
-        })
-        let members = appState.itemManager.appItems(for: item)
-        for destination in [MenuBarSection.Name.visible, override.concealedSection] {
-            let title = String(
-                localized: "Move All \(appName) Items to \(destination.localizedName)"
-            )
-            menu.addItem(
-                ClosureMenuItem(title: title) {
-                    MenuBarSearchItemActions.move(members, to: destination, appState: appState)
-                }
-            )
-        }
-        menu.addItem(.separator())
     }
 
     static func moveEntry(for item: MenuBarItem, appState: AppState) -> NSMenuItem {
@@ -175,7 +144,7 @@ enum LayoutBarItemMenu {
         for (index, name) in MenuBarSearchItemActions.moveDestinations(appState: appState).enumerated() {
             guard let name else { continue }
             let entry = ClosureMenuItem(title: name.localizedName) {
-                MenuBarSearchItemActions.move(item, to: name, appState: appState)
+                MenuBarSearchItemActions.move(item, to: name, appState: appState, recordsUndo: true)
             }
             entry.state = name == current ? .on : .off
             entry.keyEquivalent = String(index + 1)
@@ -195,8 +164,9 @@ enum LayoutBarItemMenu {
         item: MenuBarItem,
         groups: [ResolvedGroup],
         orderedItems: [MenuBarItem],
-        section _: MenuBarSection.Name,
-        manager: MenuBarItemGroupManager
+        manager: MenuBarItemGroupManager,
+        folders: GroupFolders,
+        undoManager: UndoManager
     ) {
         guard MenuBarItemGrouping.isGroupable(item.tag) else {
             menu.addItem(
@@ -222,7 +192,7 @@ enum LayoutBarItemMenu {
             for partner in partners {
                 submenu.addItem(
                     ClosureMenuItem(title: partner.displayName) {
-                        manager.createGroup(name: nil, items: [item, partner])
+                        LayoutEditUndo.editGroups(String(localized: "Group Items"), manager: manager, undoManager: undoManager) { _ = manager.createGroup(name: nil, items: [item, partner]) }
                     }
                 )
             }
@@ -232,22 +202,11 @@ enum LayoutBarItemMenu {
         }
 
         if !groups.isEmpty {
+            // The selection's add, so a folder takes the item's app whole here too.
+            let grouping = LayoutSelectionGrouping(items: [item], sectionItems: orderedItems, manager: manager, undoManager: undoManager, folders: folders)
             let submenu = NSMenu()
             for group in groups {
-                let name = manager.displayName(for: group, in: orderedItems)
-                submenu.addItem(
-                    ClosureMenuItem(title: name) {
-                        guard case let .user(id) = group.origin else {
-                            // Automatic clusters need a stored record before adding a foreign member.
-                            let members = group.memberIndices.compactMap {
-                                orderedItems.indices.contains($0) ? orderedItems[$0] : nil
-                            }
-                            manager.createGroup(name: name, items: members + [item])
-                            return
-                        }
-                        manager.add(item, to: id)
-                    }
-                )
+                submenu.addItem(ClosureMenuItem(title: manager.displayName(for: group, in: orderedItems)) { grouping.add(to: group) })
             }
             let entry = NSMenuItem(title: String(localized: "Add to Group"), action: nil, keyEquivalent: "")
             entry.submenu = submenu
@@ -263,13 +222,14 @@ enum LayoutBarItemMenu {
         group: ResolvedGroup,
         orderedItems: [MenuBarItem],
         manager: MenuBarItemGroupManager,
-        folders: GroupFolders
+        folders: GroupFolders,
+        undoManager: UndoManager
     ) {
-        addGroupEntries(to: menu, group: group, orderedItems: orderedItems, manager: manager, folders: folders)
+        addGroupEntries(to: menu, group: group, orderedItems: orderedItems, manager: manager, folders: folders, undoManager: undoManager)
         menu.addItem(.separator())
         menu.addItem(
             ClosureMenuItem(title: String(localized: "Remove “\(item.displayName)” from Group")) {
-                manager.removeMember(item)
+                LayoutEditUndo.editGroups(String(localized: "Remove from Group"), manager: manager, undoManager: undoManager) { manager.removeMember(item) }
             }
         )
     }
@@ -279,7 +239,8 @@ enum LayoutBarItemMenu {
         group: ResolvedGroup,
         orderedItems: [MenuBarItem],
         manager: MenuBarItemGroupManager,
-        folders: GroupFolders
+        folders: GroupFolders,
+        undoManager: UndoManager
     ) {
         let name = manager.displayName(for: group, in: orderedItems)
         let members = group.memberIndices.compactMap {
@@ -292,7 +253,7 @@ enum LayoutBarItemMenu {
                     ? String(localized: "Expand “\(name)”")
                     : String(localized: "Collapse “\(name)”")
             ) {
-                manager.setCollapsed(!group.isCollapsed, for: group.origin, members: members)
+                LayoutEditUndo.editGroups(group.isCollapsed ? String(localized: "Expand \(name)") : String(localized: "Collapse \(name)"), manager: manager, undoManager: undoManager) { manager.setCollapsed(!group.isCollapsed, for: group.origin, members: members) }
             }
         )
         let isFolder = folders.isFolder(group.origin)
@@ -302,13 +263,44 @@ enum LayoutBarItemMenu {
                     ? String(localized: "Stop Showing “\(name)” as a Folder")
                     : String(localized: "Show “\(name)” as a Folder")
             ) {
-                folders.setFolder(!isFolder, for: group.origin, members: members)
+                LayoutEditUndo.setFolder(!isFolder, for: group.origin, members: members, name: name, manager: manager, folders: folders, undoManager: undoManager)
             }
         )
         menu.addItem(
             ClosureMenuItem(title: String(localized: "Ungroup “\(name)”")) {
-                manager.ungroup(group.origin)
+                UngroupUndo.ungroup(group.origin, name: name, manager: manager, folders: folders, undoManager: undoManager)
             }
         )
+    }
+}
+
+/// What Layout offers for an item macOS places with the rest of its app: where that is,
+/// and a move of all the app's items to Visible or to the section that hides them.
+@MainActor
+struct LayoutAppWideMoves {
+    struct Move {
+        let title: String
+        let run: @MainActor () -> Void
+    }
+
+    let note: String
+    let moves: [Move]
+
+    /// Nil when macOS puts the item where Layout shows it.
+    static func make(for item: MenuBarItem, appState: AppState) -> Self? {
+        appState.itemManager.appWideOverride(for: item, appState: appState).map {
+            Self(override: $0, item: item, appState: appState)
+        }
+    }
+
+    init(override: AppWideOverride, item: MenuBarItem, appState: AppState) {
+        let appName = item.sourceApplication?.localizedName ?? item.displayName
+        let members = appState.itemManager.appItems(for: item)
+        note = override.menuNote(appName: appName)
+        moves = [MenuBarSection.Name.visible, override.concealedSection].map { destination in
+            Move(title: String(localized: "Move All \(appName) Items to \(destination.localizedName)")) {
+                MenuBarSearchItemActions.move(members, to: destination, appState: appState, recordsUndo: true)
+            }
+        }
     }
 }

@@ -6,10 +6,8 @@
 //  Licensed under the GNU GPLv3
 
 import Cocoa
-import ImageIO
 import MenuBarModel
 import os.lock
-import UniformTypeIdentifiers
 
 /// The disk half of MenuBarItemImageCache: the cache file, its format,
 /// and the save queue that writes it.
@@ -24,7 +22,7 @@ final class MenuBarItemImageCacheDiskStore: @unchecked Sendable {
 
     /// The save's wall clock, and its serial disk queue (background QoS: nothing on screen waits for a save).
     private let now: @Sendable () -> Date
-    private let queue: DispatchQueue
+    let queue: DispatchQueue
 
     init(cachesDirectory: URL? = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first, now: @escaping @Sendable () -> Date = Date.init, queue: DispatchQueue = DispatchQueue(label: "MenuBarItemImageCacheDiskStore", qos: .background)) {
         self.cachesDirectory = cachesDirectory
@@ -102,8 +100,10 @@ final class MenuBarItemImageCacheDiskStore: @unchecked Sendable {
     /// version gate below and the live refresh loop refills them. This matters
     /// because concealed items keep their prior image rather than recropping,
     /// and disk entries survive "Reset all settings", so a bad persisted crop
-    /// would otherwise never be replaced.
-    private static nonisolated let cacheVersion = 12
+    /// would otherwise never be replaced. A file from another build in this
+    /// version keeps its hidden items' pictures, marked for a retake; bump
+    /// this when even those must go.
+    private static nonisolated let cacheVersion = 13
 
     /// How long an unchanged cache may go without its file being re-stamped.
     ///
@@ -116,35 +116,6 @@ final class MenuBarItemImageCacheDiskStore: @unchecked Sendable {
     private static nonisolated let timestampRefreshInterval: TimeInterval = maxCacheAgeSeconds / 2
 
     // MARK: Save State
-
-    /// A save PNG-encodes the whole cache, so the question worth asking before
-    /// paying for one is whether the pixels differ from what is already on
-    /// disk. Image identity answers it: a pass that reads an unchanged glyph
-    /// does not republish it, so an entry whose
-    /// CGImage is still the same object is an entry the file already holds.
-    /// The dimensions ride along because an address freed by one image and
-    /// reused by the next would otherwise read as unchanged.
-    private nonisolated struct DiskCacheDigest: Equatable {
-        private nonisolated struct Entry: Equatable {
-            let image: ObjectIdentifier
-            let scale: CGFloat
-            let width: Int
-            let height: Int
-        }
-
-        private let entries: [String: Entry]
-
-        init(_ snapshot: [MenuBarItemTag: MenuBarItemGlyphCapture]) {
-            entries = snapshot.reduce(into: [:]) { result, element in
-                result[element.key.tagIdentifier] = Entry(
-                    image: ObjectIdentifier(element.value.cgImage),
-                    scale: element.value.scale,
-                    width: element.value.cgImage.width,
-                    height: element.value.cgImage.height
-                )
-            }
-        }
-    }
 
     /// The save queue's own state: the newest save still owed, and what the
     /// last one actually wrote.
@@ -240,18 +211,21 @@ final class MenuBarItemImageCacheDiskStore: @unchecked Sendable {
             // knows. Fall through and write the whole thing.
         }
 
-        let cacheData = snapshot.map { tag, image -> (String, Data, CGFloat)? in
-            let png = NSMutableData()
-            guard
-                let destination = CGImageDestinationCreateWithData(
-                    png, UTType.png.identifier as CFString, 1, nil
-                )
-            else { return nil }
-            CGImageDestinationAddImage(destination, image.cgImage, nil)
-            guard CGImageDestinationFinalize(destination) else { return nil }
+        writeCacheFile(snapshot, concealed: concealed, digest: digest, to: url, legacyURL: legacyURL)
+    }
+
+    private nonisolated func writeCacheFile(
+        _ snapshot: [MenuBarItemTag: MenuBarItemGlyphCapture],
+        concealed: Set<String>,
+        digest: DiskCacheDigest,
+        to url: URL,
+        legacyURL: URL?
+    ) {
+        let cacheData = snapshot.map { tag, image -> (String, Data, CGFloat, Int, Bool)? in
+            guard let png = image.cgImage.pngData() else { return nil }
 
             let tagString = tag.tagIdentifier
-            return (tagString, png as Data, image.scale)
+            return (tagString, png, image.scale, tag.instanceIndex, image.isFromEarlierBuild)
         }.compactMap(\.self)
 
         guard cacheData.count == snapshot.count else { return }
@@ -268,8 +242,8 @@ final class MenuBarItemImageCacheDiskStore: @unchecked Sendable {
             // per identifier; uniquingKeysWith keeps a future collision a
             // last-one-wins overwrite rather than a trap on this queue.
             let images: [String: [String: Any]] = Dictionary(
-                cacheData.map { identifier, png, scale in
-                    var entry: [String: Any] = ["png": png, "scale": scale]
+                cacheData.map { identifier, png, scale, instanceIndex, isFromEarlierBuild in
+                    var entry = Self.fileEntry(png: png, scale: scale, instanceIndex: instanceIndex, isFromEarlierBuild: isFromEarlierBuild)
                     if concealed.contains(identifier) {
                         entry["concealed"] = true
                     }
@@ -289,7 +263,7 @@ final class MenuBarItemImageCacheDiskStore: @unchecked Sendable {
                 format: .binary,
                 options: 0
             )
-            try plistData.write(to: url)
+            try plistData.write(to: url, options: Self.writeOptions)
 
             // The old JSON file is superseded; drop it so the stale copy
             // cannot sit in Caches indefinitely.
@@ -338,7 +312,7 @@ final class MenuBarItemImageCacheDiskStore: @unchecked Sendable {
             return false
         }
         do {
-            try plistData.write(to: url)
+            try plistData.write(to: url, options: Self.writeOptions)
         } catch {
             Self.diagLog.error("Failed to re-stamp disk image cache: \(error)")
             return false
@@ -387,17 +361,17 @@ final class MenuBarItemImageCacheDiskStore: @unchecked Sendable {
             guard let timestamp = root["timestamp"] as? TimeInterval,
                   let imagesDict = root["images"] as? [String: [String: Any]] else { return nil }
 
-            if !ImageCacheFileValidity.isCurrent(
-                fileVersion: root["version"] as? Int,
-                fileBuild: root["build"] as? String,
-                cacheVersion: Self.cacheVersion,
-                appBuild: ImageCacheFileValidity.appBuild
-            ) {
-                let version = root["version"] as? Int
-                let build = root["build"] as? String
-                Self.diagLog.debug("Disk cache from version \(version ?? -1) build \(build ?? "none") is stale, deleting cache")
+            let version = root["version"] as? Int
+            let build = root["build"] as? String
+            guard let entries = Self.readableEntries(
+                imagesDict, fileVersion: version, fileBuild: build, cacheVersion: Self.cacheVersion
+            ) else {
+                Self.diagLog.debug("Disk cache from version \(version ?? -1) build \(build ?? "none") has nothing this build can use, deleting cache")
                 try? FileManager.default.removeItem(at: readFile)
                 return nil
+            }
+            if entries.count < imagesDict.count {
+                Self.diagLog.info("Disk cache from build \(build ?? "none"): kept \(entries.count) hidden items' pictures until they are taken again")
             }
 
             // A file older than the most generous TTL cannot serve anything.
@@ -408,29 +382,10 @@ final class MenuBarItemImageCacheDiskStore: @unchecked Sendable {
                 return nil
             }
 
-            return SaveFileContents(entries: imagesDict, age: age, isLegacyJSON: isLegacyJSON)
+            return SaveFileContents(entries: entries, age: age, isLegacyJSON: isLegacyJSON)
         } catch {
             Self.diagLog.error("Failed to load image cache from disk: \(error)")
             return nil
         }
-    }
-
-    /// Decodes one file entry into a capture, or nil when its pixels cannot
-    /// be read.
-    nonisolated func decodeEntry(_ entry: [String: Any], legacyJSON: Bool) -> MenuBarItemGlyphCapture? {
-        // The plist stores PNG bytes natively; the legacy JSON stored them
-        // base64-encoded. JSONSerialization hands back Double for the stored
-        // scale, never CGFloat, so cast through it either way.
-        let pngData: Data? = if legacyJSON {
-            (entry["png"] as? String).flatMap { Data(base64Encoded: $0) }
-        } else {
-            entry["png"] as? Data
-        }
-        guard let scale = entry["scale"] as? Double,
-              let data = pngData,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
-        else { return nil }
-        return MenuBarItemGlyphCapture(cgImage: cgImage, scale: CGFloat(scale))
     }
 }

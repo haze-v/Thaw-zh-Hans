@@ -48,41 +48,25 @@ struct MenuBarShapePicker: View {
     }
 
     private var cornersRow: some View {
-        LabeledContent("Corners") {
-            HStack(spacing: ThawSpacing.base) {
-                Text("Square")
-                    .font(ThawType.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                ThawSlider(value: roundness, in: 0 ... 1) {
-                    EmptyView()
-                }
-                .accessibilityLabel("Corners")
-                Text("Round")
-                    .font(ThawType.caption)
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-            .frame(maxWidth: 360)
-        }
+        CornersSlider(roundness: roundness)
     }
 
     // MARK: Margins
 
     private var marginsRow: some View {
         LabeledContent("Margins") {
-            HStack(spacing: ThawSpacing.base) {
+            // Side by side with titles above, as Dock's Size and Magnification sliders sit.
+            HStack(spacing: ThawSpacing.gutter) {
                 margin("Left", value: $configuration.leftMargin)
                 if configuration.shapeKind == .notch {
                     margin("Notch", value: $configuration.notchMargin)
                 }
                 margin("Right", value: $configuration.rightMargin, reversed: true)
             }
-            .frame(maxWidth: 360)
         }
     }
 
-    private func margin(_ label: LocalizedStringKey, value: Binding<Double>, reversed: Bool = false) -> some View {
+    private func margin(_ label: LocalizedStringResource, value: Binding<Double>, reversed: Bool = false) -> some View {
         ThawSlider(label, value: value, in: 0 ... 15, step: 1, reversed: reversed, showsValue: true, unit: "pt")
     }
 }
@@ -106,7 +90,7 @@ nonisolated enum MenuBarShapeRoundness {
 
 /// The shape kinds as tabs in the strip, each named with a symbol for its outline.
 extension MenuBarShapeKind: ThawTab {
-    var title: LocalizedStringKey {
+    var title: LocalizedStringResource {
         localized
     }
 

@@ -14,27 +14,11 @@ import Testing
 @Suite("A divider whose frame stopped following the bar is seated by its weight")
 struct DividerSeatTests {
     private func item(_ name: String, x: CGFloat, width: CGFloat, windowID: CGWindowID) -> MenuBarItem {
-        MenuBarItem(
-            tag: MenuBarItemTag(namespace: .string("com.example.\(name)"), title: name, instanceIndex: 0),
-            windowID: windowID,
-            ownerPID: 100,
-            sourcePID: 200,
-            bounds: CGRect(x: x, y: 3, width: width, height: 24),
-            title: name,
-            isOnScreen: true
-        )
+        ItemsFixture.item(name, x: x, y: 3, width: width, windowID: windowID)
     }
 
     private func divider(x: CGFloat) -> MenuBarItem {
-        MenuBarItem(
-            tag: .hiddenControlItem,
-            windowID: 9,
-            ownerPID: 100,
-            sourcePID: 100,
-            bounds: CGRect(x: x, y: 3, width: 2, height: 24),
-            title: "Thaw.ControlItem.Hidden",
-            isOnScreen: true
-        )
+        ItemsFixture.item("Thaw.ControlItem.Hidden", tag: .hiddenControlItem, x: x, y: 3, width: 2, windowID: 9, sourcePID: 100)
     }
 
     /// The bar around the Hidden divider from the log that showed this, weights falling left to right.

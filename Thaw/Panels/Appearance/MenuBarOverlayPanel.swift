@@ -5,6 +5,7 @@
 //  Copyright (Thaw) © 2026 Toni Förster
 //  Licensed under the GNU GPLv3
 
+import Algorithms
 import AsyncAlgorithms
 import Cocoa
 import Combine
@@ -216,9 +217,10 @@ final class MenuBarOverlayPanel: NSPanel {
     }
 
     /// Asynchronous layout can initially return the outgoing app's frame; poll for three stable reads, capped at ten.
-    /// Non-main screens need one read because only the main bar reflows on app switches.
-    private func trackApplicationMenuFrame() {
+    /// Non-main screens need one read because only the main bar reflows on app switches. Only a shape that follows the items reads it.
+    func trackApplicationMenuFrame() {
         menuFrameSettleTask?.cancel()
+        guard appState?.appearanceManager.effectiveConfiguration.shapeKind.followsItems == true else { return }
         menuFrameSettleTask = Task { @MainActor [weak self] in
             var candidate: CGRect?
             var settledCount = 0
@@ -246,7 +248,8 @@ final class MenuBarOverlayPanel: NSPanel {
 
     /// Space changes reshow the panel and clear Mission Control state the probe may not detect.
     private func observeActiveSpaceChanges() -> AnyCancellable {
-        let task = NSWorkspace.shared.notificationCenter.eventsTask(named: NSWorkspace.activeSpaceDidChangeNotification, debounce: .seconds(0.1)) { [weak self] in
+        guard let changes = appState?.spaceChanges else { return AnyCancellable { /* Nothing was subscribed. */ } }
+        let task = changes.activeSpaceTask(debounce: .seconds(0.1)) { [weak self] _ in
             guard let self else { return }
             self.missionControlProbe.isActive = false
             self.needsShow = true
@@ -267,11 +270,6 @@ final class MenuBarOverlayPanel: NSPanel {
     /// shouldPollMissionControlProbe.
     private func updateMissionControlProbePolling() {
         missionControlProbe.updatePolling(isWanted: shouldPollMissionControlProbe)
-    }
-
-    /// Probe rate based on time at rest; see MissionControlShieldProbe.tickInterval(atRestFor:).
-    static nonisolated func missionControlProbeTickInterval(atRestFor restDuration: Duration?) -> TimeInterval {
-        MissionControlShieldProbe.tickInterval(atRestFor: restDuration)
     }
 
     /// Re-reads the application menu frame when the app owning the menu bar,
@@ -576,7 +574,7 @@ private final class MenuBarOverlayPanelContentView: NSView {
 
     /// macOS 27 NSView animator alpha finishes in one frame regardless of duration or layer backing; window alpha still works.
     /// Set model alpha directly and use CABasicAnimation opacity for the fade.
-    private func fadeAlpha(to target: CGFloat, duration: CFTimeInterval = 0.25) {
+    private func fadeAlpha(to target: CGFloat) {
         wantsLayer = true
         guard let layer else {
             alphaValue = target
@@ -591,8 +589,8 @@ private final class MenuBarOverlayPanelContentView: NSView {
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = from
         fade.toValue = Float(target)
-        fade.duration = duration
-        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        fade.duration = OverlayDragFade.duration(from: from, to: Float(target), reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        fade.timingFunction = OverlayDragFade.timing
         layer.add(fade, forKey: Self.alphaFadeKey)
     }
 
@@ -669,6 +667,12 @@ private final class MenuBarOverlayPanelContentView: NSView {
     /// The last live edge reported by the edge watcher, and when.
     private var leadingEdgeSeen: (sample: MenuBarLeadingEdgeSample, at: ContinuousClock.Instant)?
 
+    /// Follows the live edge only while the shape is drawn around the items, the one use of the reading.
+    private lazy var edgeFollow = LeadingEdgeFollow { [weak self] edge in
+        self?.leadingEdgeSeen = (edge, .now)
+        self?.followLeadingEdge(to: edge)
+    }
+
     private lazy var geometryRefresh = MenuBarGeometryRefresh(
         read: { [weak self] minimumReadTime in
             await self?.readAXItemBounds(notBefore: minimumReadTime)
@@ -722,7 +726,7 @@ private final class MenuBarOverlayPanelContentView: NSView {
         if let overlayPanel {
             if let appState = overlayPanel.appState {
                 // Observe effective and preview configuration together; effectiveConfiguration also covers Space overrides.
-                let task = Task { @MainActor [weak self, appearanceManager = appState.appearanceManager] in
+                let task = Task { @MainActor [weak self, appearanceManager = appState.appearanceManager, edgeWatcher = appState.menuBarManager.leadingEdgeWatcher] in
                     let changes = Observations {
                         (appearanceManager.effectiveConfiguration, appearanceManager.previewConfiguration)
                     }
@@ -733,6 +737,8 @@ private final class MenuBarOverlayPanelContentView: NSView {
                             fullConfiguration = full
                             // Start, or stop, reading the items when the shape starts or stops needing them.
                             if full.shapeKind.followsItems != followedItems {
+                                edgeFollow.update(edgeWatcher, wanted: full.shapeKind.followsItems)
+                                overlayPanel.trackApplicationMenuFrame()
                                 scheduleAXItemBoundsRefresh(.immediate)
                             }
                         }
@@ -806,17 +812,6 @@ private final class MenuBarOverlayPanelContentView: NSView {
                 AnyCancellable { cacheTask.cancel() }
                     .store(in: &subscriptions)
 
-                // The direct edge watcher avoids cache-walk delays after external changes.
-                let edgeTask = Task { @MainActor [weak self, watcher = appState.menuBarManager.leadingEdgeWatcher] in
-                    for await edge in Observations({ watcher.leadingEdge }) {
-                        guard let self, let edge else { continue }
-                        leadingEdgeSeen = (edge, .now)
-                        followLeadingEdge(to: edge)
-                    }
-                }
-                AnyCancellable { edgeTask.cancel() }
-                    .store(in: &subscriptions)
-
                 appState.menuBarManager.revealedSectionChanges
                     .receive(on: DispatchQueue.main)
                     .sink { [weak self] revealed in
@@ -830,19 +825,20 @@ private final class MenuBarOverlayPanelContentView: NSView {
             }
 
             // Menu movement can accompany external item additions or removals; refresh item geometry too.
-            overlayPanel.$applicationMenuFrame
+            overlayPanel.$applicationMenuFrame.removeDuplicates()
                 .sink { [weak self] _ in
                     guard let self else { return }
                     self.needsDisplay = true
                     self.scheduleAXItemBoundsRefresh()
                 }
                 .store(in: &subscriptions)
+            MenuBarAppearanceItems.rereadOnWake { [weak self] in self?.scheduleAXItemBoundsRefresh(.immediate) }.store(in: &subscriptions)
         }
 
         $fullConfiguration.replace(with: ())
             .merge(with: $previewConfiguration.replace(with: ()))
             .merge(with: $averageColorInfo.removeDuplicates().replace(with: ()))
-            .merge(with: $wallpaperPalette.replace(with: ()))
+            .merge(with: $wallpaperPalette.removeDuplicates().replace(with: ()))
             .merge(with: $iconShade.replace(with: ()))
             .sink { [weak self] _ in
                 self?.updateBackgroundGlass()
@@ -851,6 +847,7 @@ private final class MenuBarOverlayPanelContentView: NSView {
             .store(in: &subscriptions)
 
         cancellables = subscriptions
+        edgeFollow.update(overlayPanel?.appState?.menuBarManager.leadingEdgeWatcher, wanted: fullConfiguration.shapeKind.followsItems)
 
         // Populate before the first draw.
         scheduleAXItemBoundsRefresh(.immediate)
@@ -866,7 +863,7 @@ private final class MenuBarOverlayPanelContentView: NSView {
             stableTrailingBounds: lastStableTrailingPathBounds,
             screenFrame: panel.owningScreen.cgFrame,
             revealedSection: appState.menuBarManager.sectionController.revealedSection,
-            isTransitioning: appState.menuBarManager.isRevealHideTransitionActive,
+            isTransitioning: appState.barSettling.isRevealTransitionActive,
             sourceScreenFrame: cachedAXSourceScreenFrame
         )
         cachedAXItemBounds = updated.itemBounds
@@ -894,15 +891,13 @@ private final class MenuBarOverlayPanelContentView: NSView {
         let displayBounds = CGDisplayBounds(displayID)
         let itemManager = overlayPanel?.appState?.itemManager
         guard let snapshot = await MenuBarAppearanceItems.read(
-            knownItems: itemManager?.managedItems ?? [],
-            onScreenSnapshot: itemManager?.onScreenItemSnapshot,
-            notBefore: minimumReadTime,
+            prior: .init(knownItems: itemManager?.managedItems ?? [], onScreenSnapshot: itemManager?.onScreenItemSnapshot, minimumReadTime: minimumReadTime),
             drawnBar: { await MenuBarItemAXProvider.drawnBarConcurrent() },
             memo: .shared,
             readOwners: { await MenuBarItemAXProvider.menuBarItemsForAppearanceConcurrent(knownOwners: $0) },
             discover: {
                 await MenuBarItem.getMenuBarItems(
-                    on: displayID, option: [.onScreen, .activeSpace], resolveSourcePID: false
+                    on: displayID, resolveSourcePID: false
                 )
             }
         ), !Task.isCancelled else { return nil }
@@ -1110,44 +1105,23 @@ private final class MenuBarOverlayPanelContentView: NSView {
         case .adaptive:
             if let colorInfo = averageColorInfo,
                let color = NSColor(cgColor: colorInfo.color)?
-               .withAlphaComponent(configuration.tintOpacity)
+                   .withAlphaComponent(configuration.tintOpacity)
             {
                 color.setFill()
                 rect.fill()
             }
         case .adaptiveGradient:
-            if let gradient = adaptiveGradient(opacity: configuration.tintOpacity) {
+            if let gradient = wallpaperPalette?.gradient(opacity: configuration.tintOpacity) {
                 gradient.draw(in: rect, angle: 0)
             } else if let colorInfo = averageColorInfo,
                       let color = NSColor(cgColor: colorInfo.color)?
-                      .withAlphaComponent(configuration.tintOpacity)
+                          .withAlphaComponent(configuration.tintOpacity)
             {
                 // Use the average until the palette arrives to avoid an untinted flash.
                 color.setFill()
                 rect.fill()
             }
         }
-    }
-
-    /// Use the two dominant swatches, or nil before capture; repeated swatches produce a flat tint for single-colour wallpaper.
-    private func adaptiveGradient(opacity: CGFloat) -> NSGradient? {
-        guard
-            let palette = wallpaperPalette,
-            let primary = palette.primary,
-            let secondary = palette.secondary
-        else {
-            return nil
-        }
-        let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
-        guard
-            let start = primary.cgColor(in: colorSpace),
-            let end = secondary.cgColor(in: colorSpace),
-            let startColor = NSColor(cgColor: start)?.withAlphaComponent(opacity),
-            let endColor = NSColor(cgColor: end)?.withAlphaComponent(opacity)
-        else {
-            return nil
-        }
-        return NSGradient(starting: startColor, ending: endColor)
     }
 
     private var isBackgroundGlassActive = false
@@ -1157,9 +1131,7 @@ private final class MenuBarOverlayPanelContentView: NSView {
         guard let panel = window as? MenuBarOverlayPanel else { return }
         if configuration.backgroundKind == .glass {
             if isBackgroundGlassActive {
-                if let glassView = panel.contentView?.subviews
-                    .compactMap({ $0 as? NSGlassEffectView }).first
-                {
+                if let glassView = panel.contentView?.subviews.firstNonNil({ $0 as? NSGlassEffectView }) {
                     updateBackgroundGlassSurface(glassView)
                 }
                 return
@@ -1202,8 +1174,7 @@ private final class MenuBarOverlayPanelContentView: NSView {
         } else if isBackgroundGlassActive {
             isBackgroundGlassActive = false
             guard let container = panel.contentView,
-                  let realContent = container.subviews
-                  .compactMap({ $0 as? MenuBarOverlayPanelContentView }).first
+                  let realContent = container.subviews.firstNonNil({ $0 as? MenuBarOverlayPanelContentView })
             else { return }
             realContent.removeFromSuperview()
             panel.contentView = realContent
@@ -1211,7 +1182,7 @@ private final class MenuBarOverlayPanelContentView: NSView {
     }
 
     private func updateBackgroundGlassSurface(_ glassView: NSGlassEffectView) {
-        let style = configuration.backgroundGlassStyle
+        let style = configuration.backgroundGlassFinish
         if style.usesShapeAwareSurface {
             glassView.isHidden = true
             let glassBounds = CGRect(
@@ -1241,7 +1212,7 @@ private final class MenuBarOverlayPanelContentView: NSView {
 
     private func configureGlassView(
         _ glassView: NSGlassEffectView,
-        style: MenuBarGlassStyle,
+        style: MenuBarGlassFinish,
         isColored: Bool,
         tintColor: CGColor,
         opacity: Double
@@ -1292,7 +1263,7 @@ private final class MenuBarOverlayPanelContentView: NSView {
             return
         }
 
-        let style = configuration.tintGlassStyle
+        let style = configuration.tintGlassFinish
         if style.usesShapeAwareSurface {
             if tintLiquidGlassView.superview == nil {
                 addSubview(tintLiquidGlassView, positioned: .above, relativeTo: nil)
@@ -1375,7 +1346,7 @@ private final class MenuBarOverlayPanelContentView: NSView {
         case .adaptive:
             if let colorInfo = averageColorInfo,
                let color = NSColor(cgColor: colorInfo.color)?
-               .withAlphaComponent(configuration.backgroundOpacity)
+                   .withAlphaComponent(configuration.backgroundOpacity)
             {
                 color.setFill()
                 rect.fill()
@@ -1413,6 +1384,15 @@ private final class MenuBarOverlayPanelContentView: NSView {
         )
         color.setFill()
         NSBezierPath(rect: borderBounds).fill()
+    }
+
+    /// AppKit asks for a finished picture instead of calling draw(_:); see showBitmapOfOwnDrawing().
+    override var wantsUpdateLayer: Bool {
+        true
+    }
+
+    override func updateLayer() {
+        showBitmapOfOwnDrawing()
     }
 
     override func draw(_: NSRect) {

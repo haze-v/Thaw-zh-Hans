@@ -75,6 +75,15 @@ extension ControlItem {
 
 extension ControlItem {
     struct PrimaryActivationSequence {
+        /// The longest gap that pairs two clicks. macOS lets the double-click speed go up to about
+        /// five seconds, and with that ordinary clicks paired up and skipped Hidden.
+        static let maximumPairingInterval: TimeInterval = 0.5
+
+        /// The gap that pairs two clicks at the given macOS double-click speed.
+        static func pairingInterval(systemInterval: TimeInterval) -> TimeInterval {
+            min(systemInterval, maximumPairingInterval)
+        }
+
         private var previous: (timestamp: TimeInterval, location: CGPoint, modifiers: NSEvent.ModifierFlags)?
 
         mutating func clickCount(
@@ -90,8 +99,8 @@ extension ControlItem {
             }
             if let previous,
                timestamp > previous.timestamp,
-               timestamp - previous.timestamp <= interval,
-               hypot(location.x - previous.location.x, location.y - previous.location.y) <= 4,
+               timestamp - previous.timestamp <= Self.pairingInterval(systemInterval: interval),
+               location.distance(to: previous.location) <= 4,
                modifiers == previous.modifiers
             {
                 self.previous = nil
@@ -114,6 +123,34 @@ extension ControlItem {
         case contextMenu
         /// Deliberately do nothing.
         case none
+    }
+
+    /// What a plain click does once modifiers and double-click have had their say.
+    nonisolated enum PlainClickAction: Equatable {
+        /// Reveal or hide the control item's own section.
+        case toggleSection
+        /// Trade the shown and hidden items.
+        case swap
+        /// Open or close Search Menu Bar Items.
+        case toggleSearch
+    }
+
+    /// Only the Thaw icon takes the click options; a divider always toggles its
+    /// section. Each option turns the other off, so both are on only in a
+    /// hand-edited preference, and Search wins there.
+    static nonisolated func plainClickAction(identifier: Identifier, swapsOnClick: Bool, searchesOnClick: Bool) -> PlainClickAction {
+        guard identifier == .visible else {
+            return .toggleSection
+        }
+        if searchesOnClick {
+            return .toggleSearch
+        }
+        return swapsOnClick ? .swap : .toggleSection
+    }
+
+    /// The icon's double-click shortcut requires both the section and its own preference.
+    static nonisolated func usesIconDoubleClickForAlwaysHidden(isSectionEnabled: Bool, isGestureEnabled: Bool) -> Bool {
+        isSectionEnabled && isGestureEnabled
     }
 
     /// Resolves a click delivered through AppKit's target/action path.

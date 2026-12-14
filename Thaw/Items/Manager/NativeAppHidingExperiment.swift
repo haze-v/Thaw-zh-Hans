@@ -24,7 +24,7 @@ nonisolated enum NativeHidingStart {
     /// would otherwise look like the picker ignoring the click.
     static func failureNotice(reason: String?) -> String {
         let reason = reason ?? String(localized: "macOS gave no reason.")
-        return String(localized: "Native didn't start, so \(Constants.displayName) is using Standard: \(reason)")
+        return String(localized: "Native didn't start, so \(Constants.displayName) is using Full: \(reason)")
     }
 
     /// Why this session uses Standard while Native stays chosen, or nil when Native is running.
@@ -76,6 +76,13 @@ final class NativeAppHidingExperiment {
         }
     }
 
+    /// Takes the app's answer, for the settings process: it previews the Thaw Bar and never opens one.
+    func mirrorUserSwitchedOffApps(_ bundleIDs: Set<String>) {
+        if bundleIDs != userSwitchedOffBundleIDs {
+            userSwitchedOffBundleIDs = bundleIDs
+        }
+    }
+
     /// Apps Native hiding had switched off when the current reveal began. The reveal switches them
     /// back on, and macOS decides where they appear.
     @ObservationIgnored private(set) var switchedOnForReveal: Set<String> = []
@@ -96,14 +103,6 @@ final class NativeAppHidingExperiment {
     /// the hiding method stays as it is until then.
     var journalNeedsAttention: Bool {
         controller.journalNeedsAttention
-    }
-
-    /// True during a capture the user asked for. Native hiding otherwise allows no
-    /// reveal for a picture, since each one makes macOS rebuild the bar.
-    @ObservationIgnored var allowsCaptureReveal = false
-
-    var blocksCaptureReveal: Bool {
-        isActive && !allowsCaptureReveal
     }
 
     @ObservationIgnored private let controller: NativeAppHidingController
@@ -129,7 +128,7 @@ final class NativeAppHidingExperiment {
     }
 
     @ObservationIgnored private var observationTask: Task<Void, Never>?
-    @ObservationIgnored private weak var settings: AdvancedSettings?
+    @ObservationIgnored private weak var settings: LayoutSettings?
 
     deinit {
         observationTask?.cancel()
@@ -140,7 +139,7 @@ final class NativeAppHidingExperiment {
         controller.recoverPreviousSession()
     }
 
-    func start(controller sectionController: RuntimeSectionController, settings: AdvancedSettings) {
+    func start(controller sectionController: RuntimeSectionController, settings: LayoutSettings) {
         controller.attach(to: sectionController)
         self.settings = settings
         // Before the first start, which takes over the apps it hides.
@@ -172,7 +171,7 @@ final class NativeAppHidingExperiment {
         enable(settings: settings, isLaunch: false)
     }
 
-    private func enable(settings: AdvancedSettings, isLaunch: Bool) {
+    private func enable(settings: LayoutSettings, isLaunch: Bool) {
         failedStartNotice = nil
         if !controller.enable(), !NativeHidingStart.keepsChoice(afterFailedStartAtLaunch: isLaunch) {
             failedStartNotice = NativeHidingStart.failureNotice(reason: controller.lastError)

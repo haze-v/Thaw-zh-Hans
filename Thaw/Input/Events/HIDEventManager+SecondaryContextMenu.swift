@@ -9,6 +9,7 @@
 import AppKit
 import Foundation
 import MenuBarModel
+import ThawAXProvider
 
 extension HIDEventManager {
     // MARK: Handle Secondary Context Menu
@@ -183,13 +184,15 @@ extension HIDEventManager {
 
     /// The active display whose bounds contain frame's centre, if any.
     private static func displayBounds(containing frame: CGRect) -> CGRect? {
-        BarAxis.liveDisplayBounds().first { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) }
+        BarAxis.liveDisplayBounds().first { $0.contains(frame.center) }
     }
 
     func handleSecondaryContextMenu(
         appState: AppState,
-        screen: NSScreen
+        screen: NSScreen,
+        modifierFlags: NSEvent.ModifierFlags
     ) {
+        let ignoredMenuOwners = SecondaryMenuOwnership.ignoredMenuOwners(modifierFlags: modifierFlags)
         pendingSecondaryContextMenuTask = Task { [weak self] in
             guard let self else { return }
             // Suppress phantom clicks in an auto-hidden fullscreen bar's y-band.
@@ -216,7 +219,7 @@ extension HIDEventManager {
             // Probe open menus rather than wide notch-overlay bounds, since only their icons respond to clicks.
             try await Task.sleep(for: .milliseconds(100))
             try Task.checkCancellation()
-            if isForeignPopUpMenuOpen() {
+            if isForeignPopUpMenuOpen(ignoring: ignoredMenuOwners) {
                 Self.diagLog.debug("handleSecondaryContextMenu: suppressing, foreign pop-up menu is open")
                 return
             }
@@ -238,6 +241,16 @@ extension HIDEventManager {
         return pointerAXCache.foreignWidget(at: mouseLocation) ?? false
     }
 
+    /// Whether the press being handled went to another app's window over the bar, or the pointer is over
+    /// a foreign widget. The cached hit-test alone misses a click on an overlay the pointer has rested on:
+    /// its answer has aged out, and unknown reads as no widget.
+    func isPressOnForeignWidget() -> Bool {
+        if let window = MousePressLedger.shared.currentPressWindow, MenuBarAXQueries.isForeignWindow(window) {
+            return true
+        }
+        return isCursorOverForeignWidgetUIElement()
+    }
+
     /// The same question answered fresh, for paths that already wait.
     func isCursorOverForeignWidgetUIElementFresh() async -> Bool {
         guard let mouseLocation = MouseHelpers.locationCoreGraphics else {
@@ -248,7 +261,7 @@ extension HIDEventManager {
 
     /// Exact kCGPopUpMenuWindowLevel filtering distinguishes foreign menus from idle notch overlays one level below.
     /// Avoid showing Thaw's context menu over a foreign widget's own menu.
-    private func isForeignPopUpMenuOpen() -> Bool {
-        WindowLevelPredicates.isForeignPopUpMenuOpen(in: WindowInfo.createWindows(option: .onScreen))
+    private func isForeignPopUpMenuOpen(ignoring ignoredOwners: Set<pid_t>) -> Bool {
+        WindowLevelPredicates.isForeignPopUpMenuOpen(in: WindowInfo.createWindows(option: .onScreen), ignoring: ignoredOwners)
     }
 }

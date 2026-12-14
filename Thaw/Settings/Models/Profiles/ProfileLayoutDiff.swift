@@ -8,9 +8,9 @@
 import Foundation
 
 /// Compare the running bar with the profile using the apply pipeline's snapshot representation so the preview reflects actual changes.
-nonisolated struct ProfileLayoutDiff: Equatable {
+nonisolated struct ProfileLayoutDiff: Equatable, Codable {
     /// An item named the way the preview should show it.
-    struct Item: Equatable, Identifiable {
+    struct Item: Equatable, Identifiable, Codable {
         /// The namespace:title uniqueIdentifier both snapshots key on.
         let id: String
         /// The namespace half of the identifier, which is a bundle ID for
@@ -22,7 +22,7 @@ nonisolated struct ProfileLayoutDiff: Equatable {
     }
 
     /// An item the apply would move, and where it would move it.
-    struct Move: Equatable, Identifiable {
+    struct Move: Equatable, Identifiable, Codable {
         let item: Item
         let from: String
         let to: String
@@ -33,7 +33,7 @@ nonisolated struct ProfileLayoutDiff: Equatable {
     }
 
     /// One setting whose value differs between the profile and the app.
-    struct SettingChange: Equatable, Identifiable {
+    struct SettingChange: Equatable, Identifiable, Codable {
         /// The coding key, used as the identity and as the fallback label.
         let key: String
         /// A readable name when one is known for key.
@@ -152,19 +152,27 @@ nonisolated struct ProfileLayoutDiff: Equatable {
 // MARK: - Setting comparison
 
 extension ProfileLayoutDiff {
+    /// Keyed by the encoded names the comparison sees: General's pinned CodingKeys, some of them Ice-era
+    /// strings, and Advanced's property names.
     /// Unlisted keys fall back to word-split names so new settings remain visible without extending this table.
     private static let settingLabels: [String: String] = [
-        "enableAlwaysHiddenSection": "Always-Hidden section",
+        "enableAlwaysHiddenSection": "Always Hidden section",
         "hideApplicationMenus": "Hide application menus",
-        "showOnHover": "Show on hover",
-        "showOnClick": "Show on click",
-        "showOnScroll": "Show on scroll",
-        "autoRehide": "Auto-rehide",
-        "rehideInterval": "Rehide interval",
-        "useThawBar": "Thaw Bar",
-        "thawBarLocation": "Thaw Bar location",
-        "showThawIcon": "Show the Thaw icon",
-        "thawIcon": "Thaw icon",
+        GeneralSettingsSnapshot.CodingKeys.showOnHover.stringValue: "Show on hover",
+        GeneralSettingsSnapshot.CodingKeys.showOnClick.stringValue: "Show on click",
+        GeneralSettingsSnapshot.CodingKeys.showOnScroll.stringValue: "Show on scroll",
+        GeneralSettingsSnapshot.CodingKeys.autoRehide.stringValue: "Hide items again",
+        GeneralSettingsSnapshot.CodingKeys.rehideStrategyRawValue.stringValue: "When to hide items again",
+        GeneralSettingsSnapshot.CodingKeys.rehideInterval.stringValue: "Delay before hiding items again",
+        GeneralSettingsSnapshot.CodingKeys.tempShowInterval.stringValue: "Keep opened items in the menu bar for",
+        GeneralSettingsSnapshot.CodingKeys.useThawBar.stringValue: "Thaw Bar",
+        GeneralSettingsSnapshot.CodingKeys.useThawBarOnlyOnNotchedDisplay.stringValue: "Thaw Bar only on displays with a notch",
+        GeneralSettingsSnapshot.CodingKeys.thawBarLocation.stringValue: "Thaw Bar location",
+        GeneralSettingsSnapshot.CodingKeys.thawBarLocationOnHotkey.stringValue: "Thaw Bar when opened by a shortcut",
+        GeneralSettingsSnapshot.CodingKeys.showThawIcon.stringValue: "Show the Thaw icon",
+        GeneralSettingsSnapshot.CodingKeys.thawIcon.stringValue: "Thaw icon",
+        GeneralSettingsSnapshot.CodingKeys.lastCustomThawIcon.stringValue: "Custom Thaw icon",
+        GeneralSettingsSnapshot.CodingKeys.customThawIconIsTemplate.stringValue: "Custom icon uses dynamic appearance",
         "iconRefreshInterval": "Icon refresh interval",
         "enableMenuBarItemOverflow": "Menu bar item overflow",
         "sectionDividerStyle": "Section divider style",

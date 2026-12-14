@@ -8,6 +8,7 @@
 import AppKit
 import MenuBarModel
 import Observation
+import ThawUI
 
 // MARK: - Hotkey
 
@@ -34,8 +35,15 @@ final class Hotkey {
 
     let action: HotkeyAction
 
+    /// Set in the settings process, which registers nothing: whether the app could claim the combination.
+    var isEnabledInApp: Bool?
+
+    /// Hears a recorder start or stop listening, so the settings process can have the app stand the hotkey down.
+    @ObservationIgnored
+    var recordingDidChange: ((Bool) -> Void)?
+
     var isEnabled: Bool {
-        listener != nil
+        isEnabledInApp ?? (listener != nil)
     }
 
     init(action: HotkeyAction, keyCombination: KeyCombination? = nil) {
@@ -56,6 +64,16 @@ final class Hotkey {
     func disable() {
         listener?.invalidate()
         listener = nil
+    }
+
+    /// Stands the hotkey down while its recorder listens, so the combination being replaced can't fire.
+    func setRecording(_ isRecording: Bool) {
+        if isRecording {
+            disable()
+        } else {
+            enable()
+        }
+        recordingDidChange?(isRecording)
     }
 }
 
@@ -90,10 +108,7 @@ extension Hotkey {
                         Task {
                             // Report failures so the hotkey does not appear unresponsive.
                             do {
-                                let profile = try profileManager.loadProfile(id: profileID)
-                                let previousID = profileManager.activeProfileID
-                                profileManager.activeProfileID = profileID
-                                profileManager.applyProfile(profile, to: appState, previousProfileID: previousID)
+                                try profileManager.switchToProfile(id: profileID, on: appState)
                             } catch {
                                 Hotkey.diagLog.error("Could not apply profile \(profileID) from a hotkey: \(error)")
                                 NSAlert(error: error).runModal()

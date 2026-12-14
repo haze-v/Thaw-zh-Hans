@@ -55,6 +55,23 @@ struct MenuBarManagerUnsetupTests {
         #expect(!manager.isZenModeActive)
     }
 
+    @Test("Zen Mode turned off by hand stays off while the same source keeps asking")
+    func manualOffOutlastsRepeatedRequests() {
+        let appState = AppState()
+        let manager = appState.menuBarManager
+        manager.setAutomaticZenMode(true, reason: .screenSharing)
+        manager.toggleZenMode()
+        #expect(!manager.isZenModeActive)
+        // Sources poll and repeat their answer; a repeat is not a new request.
+        manager.setAutomaticZenMode(true, reason: .screenSharing)
+        #expect(!manager.isZenModeActive)
+        #expect(manager.showOnHoverAllowed)
+        // Once sharing ends, the next session engages Zen Mode again.
+        manager.setAutomaticZenMode(false, reason: .screenSharing)
+        manager.setAutomaticZenMode(true, reason: .screenSharing)
+        #expect(manager.isZenModeActive)
+    }
+
     @Test("Clearing the swap state forgets the swap and saves that")
     func clearSwapState() {
         Defaults.set(true, forKey: .swapActive)
@@ -63,7 +80,6 @@ struct MenuBarManagerUnsetupTests {
         #expect(manager.isSwapped)
         manager.clearSwapState()
         #expect(!manager.isSwapped)
-        #expect(!manager.isSwapInFlight)
         #expect(!Defaults.bool(forKey: .swapActive))
     }
 
@@ -75,6 +91,7 @@ struct MenuBarManagerUnsetupTests {
         #expect(manager.setSection(.hidden, items: []) == nil)
         #expect(manager.nativeHiddenBundleIDs.isEmpty)
         #expect(manager.nativeUntrackedBundleIDs.isEmpty)
+        #expect(manager.nativeLeftAloneBundleIDs.isEmpty)
         var received = 0
         let first = manager.revealedSectionChanges.sink { _ in received += 1 }
         let second = manager.sectionLayoutChanges.sink { _ in received += 1 }
@@ -97,16 +114,13 @@ struct MenuBarManagerUnsetupTests {
     func housekeeping() {
         let appState = AppState()
         let manager = appState.menuBarManager
-        manager.updateLastShowTimestamp()
-        manager.noteUserRevealOwnership()
         manager.dismissLayoutEditorPanel()
         manager.dismissAppearanceEditorPanel()
         manager.synchronizeAlwaysShowHiddenItems()
         manager.rebuildItemHotkeys()
         manager.openItem(withIdentifier: "com.example.missing")
-        #expect(manager.lastUserRevealDate != nil)
         #expect(!manager.shouldAlwaysShowHiddenItems)
-        #expect(!manager.shouldDeferBarMutation)
+        #expect(manager.barSettling.hold(for: .barMutation) == nil)
         #expect(manager.hotkeyItemMap.isEmpty)
     }
 
@@ -114,10 +128,10 @@ struct MenuBarManagerUnsetupTests {
     func applicationMenusWithoutSetup() {
         let appState = AppState()
         let manager = appState.menuBarManager
-        manager.hideApplicationMenus(manual: true)
-        #expect(!manager.isHidingApplicationMenus)
-        manager.showApplicationMenus()
-        #expect(!manager.isHidingApplicationMenus)
+        manager.applicationMenuHider.hideApplicationMenus(manual: true)
+        #expect(!manager.applicationMenuHider.isHidingApplicationMenus)
+        manager.applicationMenuHider.showApplicationMenus()
+        #expect(!manager.applicationMenuHider.isHidingApplicationMenus)
     }
 }
 

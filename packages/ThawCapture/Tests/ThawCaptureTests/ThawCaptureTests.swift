@@ -76,9 +76,10 @@ struct ThawCaptureTests {
         #expect(restore == nil)
     }
 
-    @Test
+    @Test("Probe logging is off by default, and reading it again and again doesn't overflow the stack")
     func probeLoggingDefaultsToDisabled() {
-        #expect(!ScreenCapture.isProbeLoggingEnabled())
+        let readings = (0 ..< 150_000).map { _ in ScreenCapture.isProbeLoggingEnabled() }
+        #expect(!readings.contains(true))
     }
 
     @Test
@@ -260,7 +261,9 @@ struct ThawCaptureTests {
         let strip = ScreenCapture.menuBarDisplayStripFrame(displayFrame: displayFrame, height: 40)
         #expect(strip.height == 24)
     }
+}
 
+extension ThawCaptureTests {
     @Test
     func stripOverlayExcludesWindowsAboveMenuBarLevel() {
         let displayFrame = CGRect(x: 0, y: 0, width: 2048, height: 1152)

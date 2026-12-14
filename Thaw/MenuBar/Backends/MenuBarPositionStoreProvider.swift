@@ -48,7 +48,8 @@ nonisolated enum MenuBarPositionStoreProvider {
     @MainActor
     static var forEngine: any MenuBarPositionStoring {
         let raw = Defaults.integer(forKey: .menuBarArrangementMode)
-        return MenuBarArrangementMode(rawValue: raw) == .manual ? readOnly : live
+        // 草稿期间暂停自动重排，保存通过 forLayoutEdit 明确提交。
+        return MenuBarArrangementMode(rawValue: raw) == .manual || LayoutDraftSession.suspendsAutomaticOrdering ? readOnly : live
     }
 
     /// The store for the writes an explicit Layout edit makes: live inside one, current otherwise.

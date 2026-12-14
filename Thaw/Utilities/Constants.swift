@@ -23,8 +23,8 @@ nonisolated enum Constants {
     /// The commit the build was stamped with, or "unknown" outside git.
     static let commitString = Bundle.main.object(forInfoDictionaryKey: "GitCommitSHA") as? String ?? "unknown"
 
-    /// Version, build, commit and macOS, one per line, for bug reports and
-    /// the About pane's copy button, so both always say the same thing.
+    /// Version, build, commit and macOS, one per line: the first lines of what the
+    /// About pane's copy button copies. BugReportDetails adds the setup after them.
     static var buildDescription: String {
         """
         \(displayName) \(versionString) (\(buildString))
@@ -59,14 +59,6 @@ nonisolated enum Constants {
     /// Upgraders from the original Thaw arrive with hasSeenOnboarding set and
     /// version 0, so version 2 welcomes them once.
     static let currentOnboardingVersion = 2
-
-    // MARK: - Thaw-owned menu bar identity
-
-    /// Whether a bundle identifier belongs to Thaw. The list lives in
-    /// ThawMenuBarIdentity so the app and the runtime kit agree.
-    static func isThawOwnedBundleIdentifier(_ bundleIdentifier: String?) -> Bool {
-        ThawMenuBarIdentity.owns(bundleIdentifier: bundleIdentifier)
-    }
 
     /// Tuned values for the macOS 27 MenuBarAgent/assertion implementation.
     /// Keeping them together makes capture and overlay behavior auditable as a
@@ -108,10 +100,6 @@ nonisolated enum Constants {
         static let revealCaptureSettleBudget: Duration = .seconds(3)
         /// How long a capture waits, after the render settle, for revealed glyphs to stop changing.
         static let revealCapturePixelSettleBudget: Duration = .seconds(1)
-        /// How long a capture's reveal cover may stay up: the settle budget, one more whole-bar read
-        /// started at its end (up to 7 s with about 135 apps), the render and pixel settles and the screenshots.
-        static let revealCaptureCoverLifetime: Duration = revealCaptureSettleBudget + .seconds(8) + layoutPrewarmRenderSettle
-            + revealCapturePixelSettleBudget + .seconds(2)
         /// Window after a native menu-bar visibility change during which Thaw
         /// defers its own mutations, letting the system settle the new layout
         /// before Thaw reorders or reveals items on top of it.
@@ -209,10 +197,6 @@ nonisolated enum Constants {
 
     /// The Crowdin project URL for community translations.
     static let translateURL = URL(string: "https://crowdin.com/project/thaw")!
-
-    /// The Lab discussion category, where users vote on which experiments
-    /// should graduate to stable features.
-    static let labDiscussionURL = URL(string: "https://github.com/orgs/thaw-app/discussions/categories/the-lab")!
 
     /// The executable URL used by MenuBarItemSpacingManager.
     static let menuBarItemSpacingExecutableURL: URL = requiredInfoPlistURL(menuBarItemSpacingExecutableURIInfoPlistKey)

@@ -9,6 +9,7 @@ import Foundation
 import MenuBarModel
 import Testing
 @testable import Thaw
+import ThawUI
 
 /// Applying profiles to an AppState that was never set up, so no layout engine
 /// runs and no item moves. Profiles live in a throwaway directory and settings
@@ -45,9 +46,9 @@ struct ProfileManagerApplyTests {
         let actions = HotkeyAction.settingsActions
         try #require(actions.count >= 2)
 
-        appState.settings.general.showOnHover = !Defaults.DefaultValue.showOnHover
+        appState.settings.visibility.showOnHover = !Defaults.DefaultValue.showOnHover
         let id = try manager.saveProfile(name: "Work", from: appState)
-        appState.settings.general.showOnHover = Defaults.DefaultValue.showOnHover
+        appState.settings.visibility.showOnHover = Defaults.DefaultValue.showOnHover
         appState.settings.hotkeys.hotkey(withAction: actions[1])?.keyCombination = Self.combination
 
         var profile = try manager.loadProfile(id: id)
@@ -74,7 +75,7 @@ struct ProfileManagerApplyTests {
             }
         }
 
-        #expect(appState.settings.general.showOnHover == !Defaults.DefaultValue.showOnHover)
+        #expect(appState.settings.visibility.showOnHover == !Defaults.DefaultValue.showOnHover)
         #expect(appState.settings.hotkeys.hotkey(withAction: actions[0])?.keyCombination == Self.combination)
         #expect(
             appState.settings.hotkeys.hotkey(withAction: actions[1])?.keyCombination == Self.combination,
@@ -306,6 +307,37 @@ struct ProfileManagerApplyTests {
             #expect(manager.takeManifestError() != nil)
             #expect(manager.takeManifestError() == nil)
             #expect(manager.profiles[0].reappliesAtLaunch, "the change stays in memory")
+        }
+    }
+
+    @Test("Applying by identifier a profile with no file fails and leaves the active profile alone")
+    func missingProfileChangesNothing() async throws {
+        try await withManager(seeding: []) { manager, _ in
+            let active = UUID()
+            manager.activeProfileID = active
+
+            await #expect(throws: (any Error).self) {
+                try await manager.applyProfileAwaitingLayout(id: UUID(), to: AppState())
+            }
+
+            #expect(manager.activeProfileID == active)
+            #expect(manager.layoutTask == nil)
+            #expect(!manager.layoutDidNotRun)
+        }
+    }
+
+    @Test("Applying by identifier a profile file that cannot be decoded fails the same way")
+    func unreadableProfileChangesNothing() async throws {
+        try await withManager(seeding: []) { manager, directory in
+            let id = UUID()
+            try Data("not a profile".utf8).write(to: directory.appendingPathComponent("\(id.uuidString).json"))
+
+            await #expect(throws: (any Error).self) {
+                try await manager.applyProfileAwaitingLayout(id: id, to: AppState())
+            }
+
+            #expect(manager.activeProfileID == nil)
+            #expect(manager.layoutTask == nil)
         }
     }
 

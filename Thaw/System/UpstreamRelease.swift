@@ -6,6 +6,7 @@
 //  Licensed under the GNU GPLv3
 
 import Foundation
+import ThawUI
 
 /// 官方发布信息，仅用于提醒汉化分支同步上游。
 nonisolated struct UpstreamRelease: Decodable {

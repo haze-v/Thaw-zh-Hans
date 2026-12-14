@@ -9,6 +9,8 @@ import Foundation
 import MenuBarModel
 import Testing
 @testable import Thaw
+import ThawModuleKit
+import ThawUI
 
 /// Saving, editing and exporting profiles on disk. Profiles live in a throwaway
 /// directory and settings in a throwaway suite, and nothing here applies a profile.
@@ -51,8 +53,8 @@ struct ProfileManagerStorageTests {
     func saveCapturesCurrentState() throws {
         try ProfileTestDirectory.withManager(seeding: []) { manager, tmp in
             let appState = AppState()
-            appState.settings.general.showOnHover = !Defaults.DefaultValue.showOnHover
-            appState.settings.advanced.tooltipDelay = 2.5
+            appState.settings.visibility.showOnHover = !Defaults.DefaultValue.showOnHover
+            appState.settings.visibility.tooltipDelay = 2.5
             appState.settings.displaySettings.confirmSpacingRelaunch = false
 
             let id = try manager.saveProfile(name: "Work", from: appState)
@@ -128,6 +130,21 @@ struct ProfileManagerStorageTests {
         }
     }
 
+    @Test("Renaming or duplicating an older profile keeps it not storing the Always Hidden switch")
+    func rewritesKeepAnOldProfileNotStoringTheSwitch() throws {
+        try ProfileTestDirectory.withManager(seeding: ["Old"]) { manager, tmp in
+            let meta = try #require(manager.profiles.first)
+            #expect(try !manager.loadProfile(id: meta.id).storesAlwaysHiddenSection, "the seed is an older file")
+
+            try manager.renameProfile(id: meta.id, to: "Renamed")
+            #expect(try !manager.loadProfile(id: meta.id).storesAlwaysHiddenSection)
+
+            try manager.duplicateProfile(id: meta.id, newName: "Copy")
+            let copyID = try #require(manager.profiles.last { $0.name == "Copy" }?.id)
+            #expect(try !manager.loadProfile(id: copyID).storesAlwaysHiddenSection)
+        }
+    }
+
     @Test("Renaming changes the file and the manifest but keeps the identity")
     func renameProfile() throws {
         try ProfileTestDirectory.withManager(seeding: ["Old"]) { manager, tmp in
@@ -193,7 +210,7 @@ struct ProfileManagerStorageTests {
             let gone = manager.profiles[1].id
             try FileManager.default.removeItem(at: tmp.appendingPathComponent("\(gone.uuidString).json"))
 
-            let json = try #require(manager.exportAllProfiles())
+            let json = try #require(manager.exportAllProfiles().json)
             let bundle = try Self.decoder.decode(ProfileExportBundle.self, from: Data(json.utf8))
             #expect(bundle.entries.map(\.profile.name) == ["A", "C"])
             #expect(bundle.version == 1)
@@ -220,6 +237,93 @@ struct ProfileManagerStorageTests {
         }
     }
 
+    /// Undo restores the shortcut saved before deletion, unless another profile has claimed it.
+    @Test("Restoring a deleted profile preserves its shortcut without stealing one", arguments: [false, true])
+    func undoRestoresApplyShortcut(claimed: Bool) throws {
+        try ProfileTestDirectory.withManager(seeding: ["Deleted", "Other"]) { manager, _ in
+            let deleted = manager.profiles[0].id
+            let other = manager.profiles[1].id
+            let combination = KeyCombination(key: .a, modifiers: [.command, .option])
+            let shortcut = try JSONEncoder().encode(combination)
+            let store = HotkeyBindingStore.profiles
+            store.setRawBindings([deleted.uuidString: shortcut])
+            let restore = try ProfileUndoStep.delete(id: deleted).apply(to: manager)
+            // Live hotkey rebuilding drops deleted IDs. Model that cleanup without registering global shortcuts.
+            store.setRawBindings(claimed ? [other.uuidString: shortcut] : [:])
+
+            let redo = try restore.apply(to: manager)
+
+            #expect(ProfileApplyShortcuts().shortcut(for: deleted) == (claimed ? nil : shortcut))
+            #expect(ProfileApplyShortcuts().shortcut(for: other) == (claimed ? shortcut : nil))
+            #expect(manager.profiles.contains { $0.id == deleted })
+            let restoreAgain = try redo.apply(to: manager)
+            store.setRawBindings([:])
+            _ = try restoreAgain.apply(to: manager)
+            #expect(ProfileApplyShortcuts().shortcut(for: deleted) == shortcut)
+            #expect(try HotkeyBindingStore.combination(from: shortcut) == combination)
+        }
+    }
+
+    /// Redo captures a newly assigned shortcut rather than reverting to the original snapshot.
+    @Test("Profile deletion redo prefers the current apply shortcut")
+    func redoPreservesUpdatedApplyShortcut() throws {
+        try ProfileTestDirectory.withManager(seeding: ["Deleted"]) { manager, _ in
+            let id = manager.profiles[0].id
+            let original = try JSONEncoder().encode(KeyCombination(key: .a, modifiers: [.command, .option]))
+            let updated = try JSONEncoder().encode(KeyCombination(key: .b, modifiers: [.command, .option]))
+            let store = HotkeyBindingStore.profiles
+            store.setRawBindings([id.uuidString: original])
+            let restore = try ProfileUndoStep.delete(id: id).apply(to: manager)
+            store.setRawBindings([:])
+            let redo = try restore.apply(to: manager)
+            store.setRawBindings([id.uuidString: updated])
+
+            let restoreAgain = try redo.apply(to: manager)
+            store.setRawBindings([:])
+            _ = try restoreAgain.apply(to: manager)
+
+            #expect(ProfileApplyShortcuts().shortcut(for: id) == updated)
+        }
+    }
+
+    @Test("A shortcut cleared after undoing a deletion stays cleared through redo and undo")
+    func clearedApplyShortcutStaysCleared() throws {
+        try ProfileTestDirectory.withManager(seeding: ["Deleted"]) { manager, _ in
+            let id = manager.profiles[0].id
+            let shortcut = try JSONEncoder().encode(KeyCombination(key: .a, modifiers: [.command, .option]))
+            let store = HotkeyBindingStore.profiles
+            store.setRawBindings([id.uuidString: shortcut])
+            let restore = try ProfileUndoStep.delete(id: id).apply(to: manager)
+            store.setRawBindings([:])
+            let redo = try restore.apply(to: manager)
+            store.setRawBindings([:])
+
+            let restoreAgain = try redo.apply(to: manager)
+            _ = try restoreAgain.apply(to: manager)
+
+            #expect(ProfileApplyShortcuts().shortcut(for: id) == nil)
+        }
+    }
+
+    /// Rename and saved-content undo preserve their inverse operations across repeated edits.
+    @Test("Profile undo round-trips renaming and replacing saved content")
+    func undoRenameAndReplace() throws {
+        try ProfileTestDirectory.withManager(seeding: ["Original"]) { manager, _ in
+            let id = manager.profiles[0].id
+            let undoRename = try ProfileUndoStep.rename(id: id, to: "Renamed").apply(to: manager)
+            #expect(manager.profiles[0].name == "Renamed")
+            _ = try undoRename.apply(to: manager)
+            #expect(manager.profiles[0].name == "Original")
+            let original = try manager.loadProfile(id: id)
+            var updated = original
+            updated.generalSettings.showOnHover.toggle()
+            let undoReplace = try ProfileUndoStep.replace([updated]).apply(to: manager)
+            #expect(try manager.loadProfile(id: id).generalSettings.showOnHover == updated.generalSettings.showOnHover)
+            _ = try undoReplace.apply(to: manager)
+            #expect(try manager.loadProfile(id: id).generalSettings.showOnHover == original.generalSettings.showOnHover)
+        }
+    }
+
     @Test("Restoring a deleted profile puts it back at its old place and reclaims its display")
     func restoreProfile() throws {
         try ProfileTestDirectory.withManager(seeding: ["A", "B", "C"]) { manager, _ in
@@ -238,6 +342,64 @@ struct ProfileManagerStorageTests {
             #expect(manager.profiles[2].associatedSpaceKey == nil)
             #expect(manager.profiles[1].associatedDisplayUUID == "D")
             #expect(manager.activeProfileID == removed.id)
+        }
+    }
+
+    @Test("Undoing duplication clears a copy that became active after it was created")
+    func undoActiveDuplicate() throws {
+        try ProfileTestDirectory.withManager(seeding: ["A"]) { manager, _ in
+            let original = try #require(manager.profiles.first)
+            try manager.duplicateProfile(id: original.id, newName: "Copy")
+            let copy = try #require(manager.profiles.last)
+            manager.activeProfileID = copy.id
+            let appState = AppState()
+            manager.appState = appState
+            appState.itemManager.rearmActiveProfileLayout(
+                pinnedHidden: [], pinnedAlwaysHidden: [], sectionOrder: [:], itemSectionMap: [:], itemOrder: [:]
+            )
+            #expect(appState.itemManager.activeProfileLayout != nil)
+
+            let restore = try ProfileUndoStep.delete(id: copy.id).apply(to: manager)
+
+            #expect(manager.activeProfileID == nil)
+            #expect(appState.itemManager.activeProfileLayout == nil)
+            #expect(manager.profiles.map(\.id) == [original.id])
+            _ = try restore.apply(to: manager)
+            #expect(manager.activeProfileID == copy.id)
+        }
+    }
+
+    @Test("Undoing creation keeps a different profile active")
+    func undoCreationPreservesCurrentProfile() throws {
+        try ProfileTestDirectory.withManager(seeding: ["Created", "Current"]) { manager, _ in
+            let created = manager.profiles[0].id
+            let current = manager.profiles[1].id
+            manager.activeProfileID = current
+
+            let restore = try ProfileUndoStep.delete(id: created).apply(to: manager)
+
+            #expect(manager.activeProfileID == current)
+            #expect(manager.profiles.map(\.id) == [current])
+            _ = try restore.apply(to: manager)
+            #expect(manager.activeProfileID == current)
+        }
+    }
+
+    @Test("Redoing deletion checks the active profile again")
+    func redoDeletionPreservesLaterProfile() throws {
+        try ProfileTestDirectory.withManager(seeding: ["A", "B"]) { manager, _ in
+            let first = manager.profiles[0].id
+            let second = manager.profiles[1].id
+            manager.activeProfileID = first
+            let restore = try ProfileUndoStep.delete(id: first).apply(to: manager)
+            let redo = try restore.apply(to: manager)
+            #expect(manager.activeProfileID == first)
+            manager.activeProfileID = second
+
+            _ = try redo.apply(to: manager)
+
+            #expect(manager.activeProfileID == second)
+            #expect(manager.profiles.map(\.id) == [second])
         }
     }
 
@@ -292,24 +454,6 @@ struct ProfileManagerStorageTests {
         }
     }
 
-    @Test("Hooks are saved per phase, and clearing both drops the automation")
-    func profileHooks() throws {
-        try ProfileTestDirectory.withManager(seeding: ["A"]) { manager, _ in
-            let id = manager.profiles[0].id
-            #expect(manager.hooks(forProfileID: id).isEmpty)
-            #expect(manager.hooks(forProfileID: UUID()).isEmpty, "a missing profile has no hooks")
-
-            try manager.setHook(HookScript(path: "/bin/true"), phase: .pre, forProfileID: id)
-            try manager.setHook(HookScript(path: "/bin/echo", timeoutSeconds: 2), phase: .post, forProfileID: id)
-            #expect(manager.hooks(forProfileID: id).preHook?.path == "/bin/true")
-            #expect(manager.hooks(forProfileID: id).postHook?.timeoutSeconds == 2)
-
-            try manager.setHook(nil, phase: .pre, forProfileID: id)
-            try manager.setHook(nil, phase: .post, forProfileID: id)
-            #expect(try manager.loadProfile(id: id).automation == nil)
-        }
-    }
-
     @Test("Layout behavior changes only the switches it is given and ignores unknown profiles")
     func layoutBehavior() throws {
         try ProfileTestDirectory.withManager(seeding: ["A"]) { manager, tmp in
@@ -345,7 +489,7 @@ struct ProfileManagerStorageTests {
             profile.automation = automation
             try manager.replaceProfile(profile)
             let appState = AppState()
-            appState.settings.advanced.showOnHoverDelay = 1.75
+            appState.settings.visibility.showOnHoverDelay = 1.75
             appState.settings.displaySettings.unconfirmedSpacingProfileScope = .allProfiles
 
             try manager.updateProfile(id: id, scope: .configurationOnly, appState: appState)
@@ -371,7 +515,7 @@ struct ProfileManagerStorageTests {
             original.automation = automation
             try manager.replaceProfile(original)
             let appState = AppState()
-            appState.settings.general.autoRehide = !Defaults.DefaultValue.autoRehide
+            appState.settings.visibility.autoRehide = !Defaults.DefaultValue.autoRehide
 
             try manager.updateProfile(id: meta.id, scope: .all, appState: appState)
 

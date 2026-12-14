@@ -11,16 +11,23 @@ import ThawUI
 /// What applying the selected profile would change, and the button that
 /// saves the current setup into it instead.
 struct ProfileChangesSection: View {
+    @Environment(AppState.self) private var appState
+
     let profile: Profile?
     let diff: ProfileLayoutDiff?
+    /// True until the page has asked for a profile once and heard back, so nothing is said about one not read yet.
+    var awaitsPreview = false
     let update: (ProfileManager.ProfileUpdateScope) -> Void
     let updateAll: () -> Void
+
+    /// Read when the profile or the bar's layout changes, so drawing doesn't walk the item cache.
+    @State private var liveImages: [String: MenuBarItemDisplayImage] = [:]
 
     var body: some View {
         ThawSection("Applying this profile changes") {
             if let profile {
-                ProfilePreviewView(profile: profile, diff: diff, isInline: true)
-            } else {
+                ProfilePreviewView(profile: profile, diff: diff, liveImages: liveImages, isInline: true)
+            } else if !awaitsPreview {
                 Text("This profile couldn't be read.")
                     .foregroundStyle(ThawInk.supporting)
             }
@@ -37,6 +44,12 @@ struct ProfileChangesSection: View {
                 }
             )
             .help("Update this profile with the current layout and settings")
+        }
+        .onChange(of: profile?.id, initial: true) {
+            liveImages = ProfilePreviewModel.liveImages(in: appState)
+        }
+        .onChange(of: appState.itemManager.itemCache) {
+            liveImages = ProfilePreviewModel.liveImages(in: appState)
         }
     }
 }

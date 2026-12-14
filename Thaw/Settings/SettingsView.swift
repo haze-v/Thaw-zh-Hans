@@ -13,7 +13,6 @@ import ThawUI
 
 struct SettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage(AppUIZoom.defaultsKey) private var zoomPercent = 100
 
     let appState: AppState
     let navigationState: AppNavigationState
@@ -25,6 +24,8 @@ struct SettingsView: View {
     /// results take over the detail column rather than the pane list.
     @State private var searchModel = SearchModel()
     @State private var paneHistory = SettingsPaneHistory()
+    /// The last page this window drew itself, kept up while the app's window takes over another.
+    @State private var heldPane = SettingsNavigationIdentifier.general
 
     private var isSearching: Bool {
         !searchModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -32,7 +33,7 @@ struct SettingsView: View {
 
     var body: some View {
         Group {
-            if generalSettings.simpleMode {
+            if generalSettings.simpleMode, drawsHere(navigationState.settingsNavigationIdentifier) {
                 // No sidebar at all: one screen is the whole point of Simple
                 // Mode, and a sidebar listing a single item is just a sidebar.
                 simpleModeScreen
@@ -41,15 +42,15 @@ struct SettingsView: View {
             }
         }
         // Applied here rather than on the Scene so it can follow the mode: with
-        // .windowResizability(.contentSize) this minimum is the window's, and
+        // .windowResizability(.contentMinSize) this minimum is the window's, and
         // the full layout's would otherwise hold Simple Mode open at a sidebar's
         // width forever.
         .frame(
-            minWidth: SettingsWindowMetrics.minimum(simpleMode: generalSettings.simpleMode).width / zoomScale,
-            minHeight: SettingsWindowMetrics.minimum(simpleMode: generalSettings.simpleMode).height / zoomScale
+            minWidth: SettingsWindowMetrics.minimum(simpleMode: generalSettings.simpleMode).width,
+            minHeight: SettingsWindowMetrics.minimum(simpleMode: generalSettings.simpleMode).height
         )
         .environment(\.settingsDescriptionsVisible, generalSettings.showSettingDescriptions)
-        .settingsWindowBackground(SettingsWindowBackground(isBlack: generalSettings.blackSettingsBackground))
+        .settingsTheme(generalSettings.settingsAppearance, drawsBackground: true)
         .environment(searchModel)
         // Both layouts title the toolbar themselves: the full one with the
         // pane, Simple Mode with the app and the mode. Cleared here so the
@@ -59,9 +60,7 @@ struct SettingsView: View {
             settingsWindow = window
             if let window {
                 appState.settingsProcessHost.appWindowOpened(window)
-                SettingsWindowDiagnostics.logWhenLaidOut(
-                    window, zoomPercent: zoomPercent, isSimpleMode: generalSettings.simpleMode
-                )
+                SettingsWindowDiagnostics.logWhenLaidOut(window, isSimpleMode: generalSettings.simpleMode)
             }
         }
         .onChange(of: generalSettings.simpleMode) { _, isSimpleMode in
@@ -71,23 +70,11 @@ struct SettingsView: View {
             // whether capture is on.
             navigationState.isSimpleModeSettings = isSimpleMode
         }
-        .transaction { transaction in
-            if reduceMotion {
-                transaction.animation = nil
-                transaction.disablesAnimations = true
-            }
-        }
-    }
-
-    private var zoomScale: CGFloat {
-        CGFloat(AppUIZoom.normalized(zoomPercent)) / 100
+        .disablesAnimations(when: reduceMotion)
     }
 
     private var simpleModeScreen: some View {
-        // No sidebar and no navigation: one scrolling page is the whole point
-        // of Simple Mode. The title bar names the mode, so the page has no
-        // heading of its own and opens straight on the folded bar; arranging
-        // comes first, app plumbing last.
+        // Start with the folded menu bar, without a separate page heading.
         SimpleModeSettingsPane(
             itemManager: appState.itemManager,
             updatesManager: appState.updatesManager,
@@ -101,8 +88,11 @@ struct SettingsView: View {
         .toolbar {
             // A labelled way out, so leaving Simple Mode doesn't depend on finding the overflow menu.
             ToolbarItem(placement: .primaryAction) {
-                Button("All Settings") {
+                Button {
                     generalSettings.simpleMode = false
+                } label: {
+                    Text("All Settings")
+                        .padding(.horizontal, 6)
                 }
                 .help("Leave Simple Mode and show every settings page")
             }
@@ -114,35 +104,15 @@ struct SettingsView: View {
 
     private var fullSettingsScreen: some View {
         @Bindable var searchModel = searchModel
-        return NavigationSplitView {
+        // The system toolbar is the pane header. It stays put while the form scrolls and blurs under it, and carries
+        // the search field and the overflow menu on its trailing edge.
+        return ThawSettingsShell(title: Text(toolbarTitle), subtitle: toolbarSubtitle, sidebarMaxWidth: 250) {
             sidebar
         } detail: {
             detailContent
-                // The system toolbar is the pane header: it names the pane,
-                // stays put while the form scrolls under it and blurs what
-                // passes beneath, and carries the search field and the
-                // overflow menu on its trailing edge.
-                .navigationTitle(toolbarTitle)
-                .navigationSubtitle(toolbarSubtitle)
-                .toolbar {
-                    // History on the leading edge, the overflow menu beside search.
-                    ToolbarItemGroup(placement: .navigation) {
-                        SettingsHistoryButtons(history: paneHistory, navigationState: navigationState)
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        SettingsOverflowMenu(appState: appState, generalSettings: generalSettings)
-                    }
-                }
-                .onChange(of: navigationState.settingsNavigationIdentifier) { previous, _ in
-                    paneHistory.record(leaving: previous)
-                }
+                .modifier(SettingsSearchScroller(navigationState: navigationState))
+                .onChange(of: navigationState.settingsNavigationIdentifier) { previous, _ in paneHistory.record(leaving: previous) }
                 .background {
-                    // ⌘F from anywhere in the window lands in the field.
-                    Button("Find") {
-                        isSearchPresented = true
-                    }
-                    .keyboardShortcut("f", modifiers: .command)
-                    .hidden()
                     // History's shortcuts live in the content, not on the
                     // toolbar buttons: a toolbar item that carries a
                     // keyboardShortcut is vended with focused values every
@@ -160,31 +130,29 @@ struct SettingsView: View {
                     .disabled(paneHistory.forward.isEmpty)
                     .hidden()
                 }
-                // Fill the detail column so the Form's scrollbar sits on the
-                // window/detail trailing edge, not on a 680pt content column.
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                // Content fades under the glass toolbar instead of stopping at
-                // a hard band.
-                .scrollEdgeEffectStyle(.soft, for: .top)
+        } toolbar: {
+            // History on the leading edge, the overflow menu beside search.
+            ToolbarItemGroup(placement: .navigation) {
+                SettingsHistoryButtons(history: paneHistory, navigationState: navigationState)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                SettingsOverflowMenu(appState: appState, generalSettings: generalSettings)
+            }
         }
-        .searchable(
+        .settingsSearchField(
             text: $searchModel.searchText,
-            isPresented: $isSearchPresented,
             placement: .toolbar,
-            prompt: "Search"
+            prompt: "Search",
+            findLabel: "Find"
         )
     }
 
-    /// Whether the toolbar search field has focus. Driven by ⌘F; the
-    /// system clears it on Escape or when the field loses focus.
-    @State private var isSearchPresented = false
-
-    private var toolbarTitle: LocalizedStringKey {
-        isSearching ? "Search" : navigationState.settingsNavigationIdentifier.localized
+    private var toolbarTitle: LocalizedStringResource {
+        isSearching ? "Search" : shownPane.localized
     }
 
     private var toolbarSubtitle: Text {
-        isSearching ? Text(verbatim: "") : Text(navigationState.settingsNavigationIdentifier.subtitle)
+        isSearching ? Text(verbatim: "") : Text(shownPane.subtitle)
     }
 
     @ViewBuilder
@@ -195,7 +163,8 @@ struct SettingsView: View {
                 .transition(paneTransition)
         } else {
             settingsPane
-                .id(navigationState.settingsNavigationIdentifier)
+                .id(shownPane)
+                .onChange(of: navigationState.settingsNavigationIdentifier, initial: true) { _, pane in if drawsHere(pane) { heldPane = pane } }
                 .transition(paneTransition)
                 // The toolbar names the pane; the pane's own title slot stays
                 // empty so nothing prints it twice.
@@ -206,14 +175,12 @@ struct SettingsView: View {
     private var paneTransition: AnyTransition {
         // Insertion-only: cross-fading two full panes doubles the glass and
         // material layers WindowServer composites for the whole fade, which
-        // reads as pane-switch lag. Removing the old pane instantly keeps at
-        // most one pane's worth of glass on screen.
-        reduceMotion
-            ? .identity
-            : .asymmetric(
-                insertion: .opacity.animation(ThawMotion.pane),
-                removal: .identity
-            )
+        // reads as pane-switch lag. Removing the old pane instantly keeps one
+        // pane's glass on screen. Reduce Motion shortens the fade to 0.12 s.
+        .asymmetric(
+            insertion: .fade(reduceMotion: reduceMotion, animation: ThawMotion.pane),
+            removal: .identity
+        )
     }
 
     /// Brings the window to the size the incoming layout wants.
@@ -267,16 +234,21 @@ struct SettingsView: View {
         )
     }
 
+    private func drawsHere(_ pane: SettingsNavigationIdentifier) -> Bool {
+        SettingsHandOver.drawsHere(pane, inSettingsProcess: SettingsRemote.current != nil, simpleMode: generalSettings.simpleMode)
+    }
+
+    private var shownPane: SettingsNavigationIdentifier {
+        drawsHere(navigationState.settingsNavigationIdentifier) ? navigationState.settingsNavigationIdentifier : heldPane
+    }
+
     @ViewBuilder
     private var settingsPane: some View {
-        switch navigationState.settingsNavigationIdentifier {
+        switch shownPane {
         case .menuBarLayout:
             MenuBarLayoutSettingsPane(itemManager: appState.itemManager)
         case .visibility:
-            MenuBarAccessPane(
-                settings: appState.settings.general,
-                advancedSettings: appState.settings.advanced
-            )
+            MenuBarAccessPane(settings: appState.settings.visibility)
         case .thawBar:
             ThawBarSettingsPane(displaySettings: appState.settings.displaySettings)
         case .menuBarAppearance:
@@ -287,91 +259,26 @@ struct SettingsView: View {
             ProfileSettingsPane(profileManager: appState.profileManager)
         case .hotkeys:
             HotkeysSettingsPane(settings: appState.settings.hotkeys)
-        case .automation, .triggers:
-            AutomationSettingsPane(
-                settings: appState.settings.automation,
-                hookSettings: appState.settings.automationHook,
-                advancedSettings: appState.settings.advanced
-            )
-        case .displays, .spaces:
+        case .triggers:
+            TriggersSettingsPane()
+        case .displays:
             DisplaySettingsPane(displaySettings: appState.settings.displaySettings)
         case .general:
-            GeneralSettingsPane(
-                settings: appState.settings.general,
-                advancedSettings: appState.settings.advanced
-            )
+            GeneralSettingsPane(settings: appState.settings.general)
         case .privacy:
             PrivacySettingsPane(
                 updatesManager: appState.updatesManager,
-                advancedSettings: appState.settings.advanced
+                privacySettings: appState.settings.privacy
             )
-        case .theLab:
-            TheLabSettingsPane(settings: appState.settings.advanced)
         case .tools:
-            ToolsSettingsPane(settings: appState.settings.advanced)
+            ToolsSettingsPane(settings: appState.settings.tools)
+        case .modules:
+            ModulesSettingsPane(moduleHost: appState.moduleHost, profiles: appState.profilesFeature)
         case .about:
-            AboutSettingsPane(updatesManager: appState.updatesManager)
+            ThawAboutPane(updatesManager: appState.updatesManager)
         case .scripts:
             ScriptsSettingsPane()
-        case .advanced:
-            // Advanced was dissolved; its controls live on General, Layout, and
-            // Automation. A stale identifier (saved last pane) lands on Layout.
-            MenuBarLayoutSettingsPane(itemManager: appState.itemManager)
         }
-    }
-}
-
-// MARK: - SettingsDetailLayout
-
-enum SettingsDetailLayout {
-    /// Comfortable reading width for settings groups. Title and form share this
-    /// column so they stay aligned when the window grows.
-    static let columnMaxWidth: CGFloat = 748
-    /// Offset from the window top under the transparent unified toolbar.
-    /// Intentionally well below the ~60pt safe-area push.
-    static let titleTopInset: CGFloat = 28
-
-    /// Leading inset aligned with grouped form section cards / headers.
-    static let titleHorizontalInset: CGFloat = 28
-}
-
-extension EnvironmentValues {
-    @Entry var settingsPaneTitle: LocalizedStringKey?
-}
-
-// MARK: - BehindWindowMaterialBackground
-
-/// Behind-window vibrancy so surfaces sample the desktop rather than the
-/// system-owned NavigationSplitView backdrop beneath the SwiftUI layer.
-/// The behind-window material every Thaw window surface is built on. Shared
-/// with the What's New reader so it sits on the same glass as the panes.
-struct BehindWindowMaterialBackground: NSViewRepresentable {
-    let material: NSVisualEffectView.Material
-
-    func makeNSView(context _: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        configure(view)
-        return view
-    }
-
-    func updateNSView(_ view: NSVisualEffectView, context _: Context) {
-        configure(view)
-    }
-
-    private func configure(_ view: NSVisualEffectView) {
-        view.material = material
-        view.blendingMode = .behindWindow
-        view.state = .active
-        view.isEmphasized = false
-    }
-}
-
-/// The system glass button, unmodified: its own padding and shape, so a
-/// Settings button looks like one in System Settings and follows macOS as the
-/// style changes. Kept as a name so call sites say what they mean.
-extension PrimitiveButtonStyle where Self == GlassButtonStyle {
-    static var settingsGlass: GlassButtonStyle {
-        .glass
     }
 }
 
@@ -394,60 +301,11 @@ private struct SettingsOverflowMenu: View {
                 menuBarManager.toggleZenMode()
             }
             Divider()
-            Menu {
-                AppUIZoomControls(showsShortcuts: false)
-            } label: {
-                Text("Zoom")
-            }
-            Divider()
             Toggle("Simple Mode", isOn: $generalSettings.simpleMode)
         } label: {
             Label("More", systemImage: "ellipsis.circle")
         }
         .menuIndicator(.hidden)
-    }
-}
-
-// MARK: - SettingsSearchResults
-
-/// Search results in the detail column, on the same reading width as the
-/// panes they stand in for.
-private struct SettingsSearchResults: View {
-    @Environment(SearchModel.self) private var searchModel
-    let navigationState: AppNavigationState
-
-    private var resultCount: Int {
-        searchModel.displayedGroups.reduce(0) { $0 + $1.entries.count }
-    }
-
-    var body: some View {
-        @Bindable var searchModel = searchModel
-        if searchModel.displayedGroups.isEmpty {
-            SearchEmptyView(query: searchModel.searchText)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                // A count makes a long list read as bounded, and tells the
-                // reader whether narrowing the query is worth it.
-                Text("^[\(resultCount) result](inflect: true)")
-                    .font(ThawType.detail.weight(.medium))
-                    .foregroundStyle(ThawInk.supporting)
-                    .padding(.horizontal, SettingsDetailLayout.titleHorizontalInset + 6)
-                    .padding(.bottom, 6)
-                    .accessibilityAddTraits(.updatesFrequently)
-
-                SearchResultsList(groups: searchModel.displayedGroups) { entry in
-                    SettingsSearchNavigation.selectSearchResult(
-                        entry,
-                        navigationState: navigationState,
-                        query: &searchModel.searchText
-                    )
-                }
-                .frame(maxWidth: SettingsDetailLayout.columnMaxWidth)
-                .padding(.horizontal, SettingsDetailLayout.titleHorizontalInset - 10)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
     }
 }
 
@@ -463,11 +321,12 @@ private struct SettingsSidebar: View {
     let generalSettings: GeneralSettings
 
     var body: some View {
-        SettingsSidebarPaneList(navigationState: navigationState)
-            .navigationSplitViewColumnWidth(min: SettingsSidebarPaneList.listWidth, ideal: SettingsSidebarPaneList.listWidth, max: 250)
+        let turnedOff = SettingsSidebarPanes.panesTurnedOff(isEnabled: appState.moduleHost.isEnabled, profilesOn: appState.profilesFeature.isOn)
+        SettingsSidebarPaneList(navigationState: navigationState, turnedOff: turnedOff)
             .onChange(of: generalSettings.simpleMode) { _, _ in
                 searchModel.updateDisplayedItems()
             }
+            .onChange(of: turnedOff, initial: true) { searchModel.turnedOffPanes = $1 }
     }
 }
 

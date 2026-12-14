@@ -13,7 +13,9 @@ import ThawUI
 
 struct ToolsSettingsPane: View {
     @Environment(AppState.self) private var appState
-    @Bindable var settings: AdvancedSettings
+    @Bindable var settings: ToolsSettings
+    /// How the page reaches the running app from its settings process. Nil in the app, where it acts itself.
+    var remote = SettingsRemote.current
 
     @State private var currentLogFileName: String?
     @State private var pendingAction: MaintenanceToolAction?
@@ -49,6 +51,8 @@ struct ToolsSettingsPane: View {
         }
         .disabled(isBusy)
         .task(id: settings.enableDiagnosticLogging) {
+            // The settings process hears from the app which file it writes, and asks it to look again.
+            remote?.perform(ToolsLink.refresh)
             try? await Task.sleep(for: .milliseconds(50))
             currentLogFileName = (
                 DiagnosticLogger.shared.currentLogFile
@@ -68,12 +72,12 @@ struct ToolsSettingsPane: View {
             Text(action.confirmationMessage)
         }
         .confirmationDialog("Open visibility recovery?", isPresented: $confirmsVisibilityRecovery, titleVisibility: .visible) {
-            Button("Quit Thaw and Open Recovery") {
+            Button("Quit \(Constants.displayName) and Open Recovery") {
                 Task {
                     isBusy = true
                     defer { isBusy = false }
                     do {
-                        try await NativeVisibilityRecoveryLaunch.openRecovery()
+                        try await ToolsTasks.perform(.openRecovery, appState: appState, remote: remote)
                     } catch {
                         failedAction = nil
                         errorMessage = error.localizedDescription
@@ -82,7 +86,7 @@ struct ToolsSettingsPane: View {
             }
             Button("Cancel", role: .cancel) { /* The dialog dismisses itself; cancelling needs no other work. */ }
         } message: {
-            Text("Thaw will quit normal mode so neither hiding mechanism can interfere. Your saved layout is kept. Native hiding will remain off after recovery.")
+            Text("\(Constants.displayName) will quit normal mode so neither hiding mechanism can interfere. Your saved layout is kept. Native hiding will remain off after recovery.")
         }
         .errorAlert(failedAction?.errorTitle ?? "Couldn’t run tool", message: $errorMessage, role: .cancel)
     }
@@ -92,13 +96,30 @@ struct ToolsSettingsPane: View {
     @ViewBuilder
     private var diagnosticsTab: some View {
         ThawSection("Diagnostics") {
-            diagnosticLogging
+            diagnosticLoggingToggle
+            if settings.enableDiagnosticLogging {
+                DiagnosticLogRotationRows(settings: settings)
+                if let logFileName {
+                    LabeledContent("Current file") {
+                        Text(logFileName)
+                            .foregroundStyle(ThawInk.supporting)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
         }
+        .thawAnimation(ThawMotion.settle, value: settings.enableDiagnosticLogging)
+        DiagnosticFilesSection.current(appState, remote: remote)
         // The move record is the log's live view, so it shows only while
         // the log is being written.
         if settings.enableDiagnosticLogging {
             MoveInspectorSection()
         }
+    }
+
+    /// The file the app is logging to. Its settings process shows the name the app sent.
+    private var logFileName: String? {
+        remote == nil ? currentLogFileName : settings.appReport.status.logFileName
     }
 
     /// These delete preferences or quit apps. The positions reset writes the
@@ -122,50 +143,51 @@ struct ToolsSettingsPane: View {
             ) {
                 pendingAction = .restartMenuBar
             }
+            .settingsSearchAnchor("tools.restartMenuBar")
 
             toolRow(
-                title: "Saved item positions",
-                detail: "Delete macOS's saved menu bar layout and restart the menu bar so it rebuilds from scratch. Use this when items won't come back to the menu bar after you move them. A backup is saved first; restore it from Layout backups below.",
-                buttonTitle: "Reset Positions…",
+                title: "macOS's saved layout",
+                detail: "Delete the menu bar layout macOS keeps and restart the menu bar so macOS builds a new one. Use this when items won't come back to the menu bar after you move them. To move every item into one section instead, use Reset Layout on the Layout page. A backup is saved first; restore it from Layout backups below.",
+                buttonTitle: "Rebuild Saved Layout…",
                 role: .destructive,
                 statusFor: .resetMenuBarLayoutPositions
             ) {
                 pendingAction = .resetMenuBarLayoutPositions
             }
+            .settingsSearchAnchor("tools.resetMenuBarLayoutPositions")
 
             toolRow(
                 title: "Permissions",
-                detail: "Clear Accessibility and Screen Recording decisions for \(Constants.displayName), then quit so you can grant them again on next launch.",
+                detail: "Clear Accessibility, Screen Recording and the files you picked for \(Constants.displayName), then quit so you can grant them again on next launch.",
                 buttonTitle: "Reset Permissions…",
                 role: .destructive,
                 statusFor: .resetPermissions
             ) {
                 pendingAction = .resetPermissions
             }
+            .settingsSearchAnchor("tools.resetPermissions")
+            // Reduced mode is off the visible UI until it moves to its own app; the task stays for the link.
         }
-        MenuBarLayoutBackupsSection(refreshToken: backupsRefreshToken)
+        MenuBarLayoutBackupsSection(refreshToken: backupsRefreshToken, remote: remote)
     }
 
     private var resetTab: some View {
         ThawSection("Reset") {
             toolRow(
                 title: "All settings",
-                detail: "Restore \(Constants.displayName) settings to their defaults. Saved profiles, allowed apps, and user data are not deleted. This cannot be undone.",
+                detail: "Restore every setting to its default and clear the apps allowed to change them, the welcome and What's New, dismissed tips and item pictures. Your menu bar layout and saved profiles stay. This can't be undone.",
                 buttonTitle: "Reset \(Constants.displayName)…",
                 role: .destructive,
                 statusFor: .resetSettings
             ) {
                 pendingAction = .resetSettings
             }
+            .settingsSearchAnchor("tools.resetAllSettings")
         }
     }
 
-    private var diagnosticLogging: some View {
-        VStack(alignment: .leading, spacing: ThawSpacing.inset) {
-            Toggle(
-                "Detailed logging",
-                isOn: $settings.enableDiagnosticLogging
-            )
+    private var diagnosticLoggingToggle: some View {
+        Toggle("Detailed logging", isOn: $settings.enableDiagnosticLogging)
             .annotation {
                 Text(
                     """
@@ -176,26 +198,13 @@ struct ToolsSettingsPane: View {
                     """
                 )
             }
-
-            HStack(spacing: ThawSpacing.inset) {
-                Button("Show Log Files in Finder") {
-                    NSWorkspace.shared.open(DiagnosticLogger.shared.logDirectory)
-                }
-                .buttonStyle(.settingsGlass)
-
-                if let currentLogFileName {
-                    Text(currentLogFileName)
-                        .font(ThawType.caption)
-                        .foregroundStyle(ThawInk.supporting)
-                }
-            }
-        }
+            .settingsSearchAnchor("advanced.enableDiagnosticLogging")
     }
 
     private func toolRow(
-        title: LocalizedStringKey,
-        detail: LocalizedStringKey,
-        buttonTitle: LocalizedStringKey,
+        title: LocalizedStringResource,
+        detail: LocalizedStringResource,
+        buttonTitle: LocalizedStringResource,
         role: ButtonRole? = nil,
         statusFor tool: MaintenanceToolAction? = nil,
         action: @escaping () -> Void
@@ -224,46 +233,14 @@ struct ToolsSettingsPane: View {
         statusAction = action
         defer { isBusy = false }
 
-        if action == .resetMenuBarLayoutPositions || action == .restartMenuBar {
-            // Killing the host mid-move strands the move's events.
-            await appState.itemManager.moveActivity.waitUntilIdle()
-        }
-
         do {
-            switch action {
-            case .resetSettings:
-                appState.settings.resetAllSettingsToDefaults()
-                reportSuccess(String(localized: "Settings were reset to defaults."))
-            case .resetMenuBarLayoutPositions:
-                let backup = try await MaintenanceTools.resetMenuBarLayoutPositions()
-                appState.itemManager.forgetStrandedRepairs()
-                backupsRefreshToken += 1
-                if let backup {
-                    reportSuccess(
-                        String(
-                            localized: "Saved item positions were reset. Backup saved as \(backup.url.lastPathComponent). Relaunching…"
-                        )
-                    )
-                } else {
-                    reportSuccess(String(localized: "Saved item positions were reset. Relaunching…"))
+            try await ToolsTasks.perform(.run(action), appState: appState, remote: remote, report: { event in
+                guard case let .message(message) = event else { return }
+                if action == .resetMenuBarLayoutPositions {
+                    backupsRefreshToken += 1
                 }
-                // Access granted to the old layout table does not carry over to
-                // the one the menu bar writes next, so relaunch once it exists.
-                let table = MenuBarLayoutTableAccess.tableURL.path(percentEncoded: false)
-                for _ in 0 ..< 60 where !FileManager.default.fileExists(atPath: table) {
-                    try? await Task.sleep(for: .milliseconds(500))
-                }
-                appState.restartSelf()
-            case .restartMenuBar:
-                try await MaintenanceTools.restartMenuBar()
-                reportSuccess(String(localized: "The menu bar was restarted. Relaunching…"))
-                // Thaw's hiding and positions sessions ended with the old host.
-                appState.restartSelf()
-            case .resetPermissions:
-                try await MaintenanceTools.resetAppPermissions()
-                reportSuccess(String(localized: "Permissions cleared. Quitting…"))
-                ApplicationTermination.request()
-            }
+                reportSuccess(message)
+            })
         } catch {
             failedAction = action
             errorMessage = error.localizedDescription
@@ -276,53 +253,64 @@ struct ToolsSettingsPane: View {
     }
 }
 
-private enum MaintenanceToolAction: Identifiable {
+/// A repair or reset on the page. The raw value names it to the app when the settings process asks for it.
+nonisolated enum MaintenanceToolAction: String, Codable, Identifiable, Sendable {
     case resetSettings
     case resetMenuBarLayoutPositions
     case restartMenuBar
     case resetPermissions
+    case enterReducedMode
 
     var id: Self {
         self
     }
+}
 
+/// The words that ask before a tool runs, and that name it when it fails.
+@MainActor
+extension MaintenanceToolAction {
     var confirmationTitle: String {
         switch self {
         case .resetSettings: String(localized: "Reset all settings?")
-        case .resetMenuBarLayoutPositions: String(localized: "Reset saved item positions?")
+        case .resetMenuBarLayoutPositions: String(localized: "Rebuild macOS's saved layout?")
         case .restartMenuBar: String(localized: "Restart the menu bar?")
         case .resetPermissions: String(localized: "Reset permissions?")
+        case .enterReducedMode: String(localized: "Switch to Reduced mode?")
         }
     }
 
-    var errorTitle: LocalizedStringKey {
+    var errorTitle: LocalizedStringResource {
         switch self {
         case .resetSettings: "Couldn’t reset settings"
-        case .resetMenuBarLayoutPositions: "Couldn’t reset saved item positions"
+        case .resetMenuBarLayoutPositions: "Couldn’t rebuild macOS's saved layout"
         case .restartMenuBar: "Couldn’t restart the menu bar"
         case .resetPermissions: "Couldn’t reset permissions"
+        case .enterReducedMode: "Couldn’t switch to Reduced mode"
         }
     }
 
-    var confirmationButtonTitle: LocalizedStringKey {
+    var confirmationButtonTitle: LocalizedStringResource {
         switch self {
         case .resetSettings: "Reset"
-        case .resetMenuBarLayoutPositions: "Reset Positions"
+        case .resetMenuBarLayoutPositions: "Rebuild Saved Layout"
         case .restartMenuBar: "Restart Menu Bar"
         case .resetPermissions: "Reset Permissions"
+        case .enterReducedMode: "Switch"
         }
     }
 
-    var confirmationMessage: LocalizedStringKey {
+    var confirmationMessage: LocalizedStringResource {
         switch self {
         case .resetSettings:
-            "This will reset app settings to their default values. Saved profiles, allowed apps, and user data will not be deleted. This action cannot be undone."
+            "Every setting goes back to its default, and Thaw forgets the apps allowed to change settings, the welcome and What's New, dismissed tips and item pictures. Your menu bar layout and saved profiles stay. This can't be undone."
         case .resetMenuBarLayoutPositions:
             "Every menu bar item's saved position will be deleted and the menu bar will restart, so your whole arrangement is rebuilt from scratch. A backup is saved first, and Layout backups on this page can put it back. \(Constants.displayName) relaunches afterward."
         case .restartMenuBar:
             "The menu bar will disappear for a moment and come back. Your layout is kept. \(Constants.displayName) relaunches afterward."
         case .resetPermissions:
-            "Accessibility and Screen Recording permissions will be cleared for \(Constants.displayName). The app will quit so you can grant them again on next launch."
+            "Accessibility and Screen Recording are cleared for \(Constants.displayName), and so is its access to the files you picked: the menu bar layout table and Control Center's app list. \(Constants.displayName) quits so you can grant them again on next launch."
+        case .enterReducedMode:
+            "\(ReducedModeOfferButton.consequence) \(Constants.displayName) relaunches as one icon; switch back from its menu."
         }
     }
 }
@@ -335,14 +323,14 @@ nonisolated enum TroubleshootingTab: CaseIterable, ThawTab {
     /// The tab holding a search result's section.
     init?(section: String) {
         switch section {
-        case "Diagnostics": self = .diagnostics
+        case "Diagnostics", "Files for a bug report": self = .diagnostics
         case "Repair": self = .repair
         case "Reset": self = .reset
         default: return nil
         }
     }
 
-    var title: LocalizedStringKey {
+    var title: LocalizedStringResource {
         switch self {
         case .diagnostics: "Diagnostics"
         case .repair: "Repair"

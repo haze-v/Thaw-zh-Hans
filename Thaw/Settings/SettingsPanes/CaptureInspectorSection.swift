@@ -60,6 +60,7 @@ struct CaptureInspectorSection: View {
                 results(for: inspection)
             }
         }
+        .settingsSearchAnchor("privacy.captureInspector")
     }
 
     // MARK: Controls
@@ -75,7 +76,7 @@ struct CaptureInspectorSection: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             Label {
-                Text("Thaw is capturing nothing. Screen Recording permission has not been granted.")
+                Text("\(Constants.displayName) is capturing nothing. Screen Recording permission has not been granted.")
             } icon: {
                 Image(systemName: "eye.slash")
             }
@@ -96,7 +97,7 @@ struct CaptureInspectorSection: View {
             )
         }
         guard let frame else {
-            return String(localized: "Thaw reads a band at the top of the display. Nothing else on screen is captured.")
+            return String(localized: "\(Constants.displayName) reads a band at the top of the display. Nothing else on screen is captured.")
         }
         return String(
             localized: "Thaw reads a \(Int(frame.width)) × \(Int(frame.height)) pt band at the top of the display. Nothing else on screen is captured."
@@ -126,7 +127,7 @@ struct CaptureInspectorSection: View {
 
     private var controls: some View {
         LabeledContent {
-            HStack(spacing: 8) {
+            HStack(spacing: ThawSpacing.base) {
                 if isCapturing {
                     ProgressView()
                         .controlSize(.small)
@@ -171,8 +172,10 @@ struct CaptureInspectorSection: View {
                     title: "Your menu bar",
                     // Naming the incidental contents is the honest half of the
                     // claim: this really is a slice of the user's screen.
-                    subtitle: "The band Thaw reads, exactly as captured. That includes the "
-                        + "frontmost app's menus and the wallpaper behind the bar."
+                    subtitle: """
+                    The band \(Constants.displayName) reads, exactly as captured. That includes the \
+                    frontmost app's menus and the wallpaper behind the bar.
+                    """
                 )
             }
             concealedItemsNote
@@ -189,18 +192,18 @@ struct CaptureInspectorSection: View {
     /// hidden items missing from the capture look like the inspector failing to
     /// show them rather than Thaw genuinely not reading them.
     private var concealedItemsNote: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: ThawSpacing.hairline) {
             if concealedItemCount > 0 {
                 // Explicit forms: automatic agreement inflected the verb but not
                 // the noun, and read "9 hidden item are not captured".
                 Text(concealedItemCount == 1
                     ? "1 hidden item is not captured"
                     : "\(concealedItemCount) hidden items are not captured")
-                    .font(.caption)
+                    .font(ThawType.caption)
                     .foregroundStyle(.secondary)
             }
             Text(concealedItemsExplanation)
-                .font(.caption)
+                .font(ThawType.caption)
                 .foregroundStyle(ThawInk.supporting)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -218,9 +221,9 @@ struct CaptureInspectorSection: View {
     private func frame(
         _ capture: ScreenCapture.MenuBarHostingCapture,
         title: LocalizedStringKey,
-        subtitle: String
+        subtitle: LocalizedStringKey
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: ThawSpacing.tight) {
             Text(title)
                 .font(ThawType.heading)
             CaptureFrameView(
@@ -228,7 +231,7 @@ struct CaptureInspectorSection: View {
                 regions: showsCropRegions ? cropRegions(in: capture) : []
             )
             Text("\(capture.image.width) × \(capture.image.height) px at \(capture.scale, format: .number)×")
-                .font(.caption)
+                .font(ThawType.caption)
                 .foregroundStyle(ThawInk.supporting)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -265,8 +268,7 @@ struct CaptureInspectorSection: View {
         defer { isCapturing = false }
 
         let liveItems = await MenuBarItem.getMenuBarItems(
-            on: displayID,
-            option: [.onScreen, .activeSpace]
+            on: displayID
         ).filter { !$0.bounds.isNull && !$0.bounds.isEmpty }
 
         // Settings is not one of the surfaces that keeps capture open, so
@@ -367,7 +369,7 @@ private struct CaptureFrameView: View {
         // A checkerboard would be noise; a plain backing makes a transparent
         // composite legible without implying its background is a colour.
         .background(.quaternary)
-        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .clipShape(RoundedRectangle(cornerRadius: ThawRadius.small))
         .frame(maxWidth: .infinity)
     }
 }

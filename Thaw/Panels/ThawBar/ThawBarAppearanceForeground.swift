@@ -36,13 +36,24 @@ enum ThawBarAppearanceForeground {
         case .glass:
             result = glassSample(
                 result,
-                style: appearance.backgroundGlassStyle,
+                style: appearance.backgroundGlassFinish,
                 colored: appearance.backgroundGlassIsColored,
                 color: appearance.backgroundColor,
                 opacity: appearance.backgroundOpacity
             )
         }
 
+        result = applyingTint(to: result, appearance: appearance, adaptive: adaptive, palette: palette)
+        return result.isBright(for: screen) ? .black : .white
+    }
+
+    private static func applyingTint(
+        to result: MenuBarAverageColorInfo,
+        appearance: ResolvedThawBarAppearance,
+        adaptive: CGColor,
+        palette: WallpaperPalette?
+    ) -> MenuBarAverageColorInfo {
+        var result = result
         switch appearance.tintKind {
         case .noTint:
             break
@@ -60,13 +71,13 @@ enum ThawBarAppearanceForeground {
         case .glass:
             result = glassSample(
                 result,
-                style: appearance.tintGlassStyle,
+                style: appearance.tintGlassFinish,
                 colored: appearance.tintGlassIsColored,
                 color: appearance.tintColor,
                 opacity: appearance.tintOpacity
             )
         }
-        return result.isBright(for: screen) ? .black : .white
+        return result
     }
 
     private static func paletteAverage(_ palette: WallpaperPalette?) -> CGColor? {
@@ -83,7 +94,7 @@ enum ThawBarAppearanceForeground {
 
     private static func glassSample(
         _ sample: MenuBarAverageColorInfo,
-        style: MenuBarGlassStyle,
+        style: MenuBarGlassFinish,
         colored: Bool,
         color: CGColor,
         opacity: Double

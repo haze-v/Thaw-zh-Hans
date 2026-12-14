@@ -10,13 +10,15 @@ import Cocoa
 import Combine
 import Foundation
 import MenuBarModel
+import ThawModuleKit
+import ThawUI
 
 @MainActor
 @Observable
 final class ProfileManager {
     /// loadManifest() fires didSet during construction because only direct init assignments are exempt.
     /// rebuildProfileHotkeys() safely no-ops until appState is wired.
-    private(set) var profiles: [ProfileMetadata] = [] {
+    var profiles: [ProfileMetadata] = [] {
         didSet {
             rebuildProfileHotkeys()
         }
@@ -84,11 +86,9 @@ final class ProfileManager {
     }
 
     /// Hotkeys for switching to each profile, keyed by profile ID.
-    private(set) var profileHotkeys: [UUID: Hotkey] = [:]
+    var profileHotkeys: [UUID: Hotkey] = [:]
     /// Maps Hotkey identity to profile ID for the perform() lookup.
     var hotkeyProfileMap: [ObjectIdentifier: UUID] = [:]
-    /// Observers for profile hotkey changes.
-    private var profileHotkeyCancellables = Set<AnyCancellable>()
 
     /// - Parameter profilesDirectory: Profile and manifest directory; defaults to directoryOverride, then Application Support. Tests use temporary directories to protect user profiles.
     init(profilesDirectory: URL? = nil, launchRecord: ProfileLaunchApply.Record? = nil) {
@@ -122,18 +122,25 @@ final class ProfileManager {
         ensureDirectoryExists()
         loadManifest()
     }
+}
 
+extension ProfileManager {
     /// Apply the current display's associated profile only after the menu bar settles.
     func performSetup(with appState: AppState) {
         self.appState = appState
         rebuildProfileHotkeys()
 
         // Debounce beyond the Space animation so rapid swipes apply only the final profile.
-        let spaceSwitchTask = NSWorkspace.shared.notificationCenter.eventsTask(named: NSWorkspace.activeSpaceDidChangeNotification, debounce: .seconds(0.75)) { [weak self] in
-            guard let self else { return }
-            await self.checkSpaceAndAutoSwitch()
+        let spaceSwitchTask = appState.spaceChanges.activeSpaceTask(debounce: .seconds(0.75)) { [weak self] _ in
+            await self?.checkSpaceAndAutoSwitch()
         }
-        cancellables.insert(AnyCancellable { spaceSwitchTask.cancel() })
+        // A new Space publishes its key only once the list is re-read.
+        let spaceListTask = Task { [weak self, directory = appState.spaceDirectory] in
+            for await _ in Observations({ directory.spaces }).dropFirst() {
+                await self?.checkSpaceAndAutoSwitch()
+            }
+        }
+        cancellables.insert(AnyCancellable { spaceSwitchTask.cancel(); spaceListTask.cancel() })
 
         // Any process can post these, so both only wake the check against the system's Focus filter state.
         let center = DistributedNotificationCenter.default()
@@ -259,7 +266,7 @@ final class ProfileManager {
     }
 
     /// Apply spacing after settings; applyOffset avoids relaunches for matching on-disk offsets.
-    /// Capture previousProfileID before changing activeProfileID so hooks receive THAW_PREVIOUS_PROFILE_ID.
+    /// Capture previousProfileID before changing activeProfileID so modules hear which profile came before.
     /// While relaunches need confirmation, spacing is only written unless spacingRelaunchApproved says the user agreed.
     func applyProfile(_ profile: Profile, to appState: AppState, previousProfileID: UUID? = nil, relaunchesApps: Bool = true, spacingRelaunchApproved: Bool = false) {
         diagLog.debug(
@@ -281,53 +288,26 @@ final class ProfileManager {
         let itemSectionMap = profile.menuBarLayout.itemSectionMap ?? [:]
         let itemOrder = profile.menuBarLayout.itemOrder ?? [:]
 
-        // Snapshot hook configuration on MainActor with the other apply preparation.
-        let globalPre = HookScript.loadGlobal(.pre)
-        let globalPost = HookScript.loadGlobal(.post)
-        let profilePre = profile.automation?.preHook
-        let profilePost = profile.automation?.postHook
-
         let previousName = previousProfileID.flatMap { id in
             profiles.first(where: { $0.id == id })?.name
         }
-        let baseContext = (
+        let event = ProfileSwitch(
             profileID: profile.id,
             profileName: profile.name,
-            previousID: previousProfileID,
-            previousName: previousName
+            previousProfileID: previousProfileID,
+            previousProfileName: previousName
         )
 
         layoutTask = Task { [weak self] in
-            // Global pre-hooks provide common setup; profile pre-hooks can override or extend it.
-            await HookRunner.runIfEnabled(globalPre, context: HookRunner.Context(
-                phase: .pre,
-                scope: .global,
-                profileID: baseContext.profileID,
-                profileName: baseContext.profileName,
-                previousProfileID: baseContext.previousID,
-                previousProfileName: baseContext.previousName
-            ))
-            if Task.isCancelled {
-                return
-            }
-            await HookRunner.runIfEnabled(profilePre, context: HookRunner.Context(
-                phase: .pre,
-                scope: .profile,
-                profileID: baseContext.profileID,
-                profileName: baseContext.profileName,
-                previousProfileID: baseContext.previousID,
-                previousProfileName: baseContext.previousName
-            ))
-            if Task.isCancelled {
-                return
-            }
+            // Modules hear of the switch first; Thaw doesn't wait for their scripts.
+            ProfileSwitchAnnouncer.post(.willApply, event)
 
             let mayRelaunch = self?.applySnapshot(profile, to: appState, relaunchesApps: relaunchesApps, spacingRelaunchApproved: spacingRelaunchApproved) ?? false
 
             // Apply spacing before layout: relaunches reset item positions; matching offsets no-op.
             // Arm settling before relaunch to suppress partial cache restores, then wait for reattachment before layout.
 
-            appState.itemManager.startSettlingPeriod(reason: "spacingRelaunch:preflight")
+            appState.itemManager.barSettling.note(.spacingWaveStarted(cause: nil))
 
             let didRelaunch: Bool
             let recovered: Set<String>
@@ -340,7 +320,7 @@ final class ProfileManager {
                 recovered = outcome.recoveredBundleIDs
             } catch is CancellationError {
                 // Drop preflight settling on cancellation so stale layout work cannot overwrite a newer apply.
-                appState.itemManager.cancelSettlingPeriod(reason: "spacingRelaunch:cancelled")
+                appState.itemManager.barSettling.note(.spacingWaveEnded(cause: nil, outcome: .cancelled))
                 return
             } catch {
                 self?.diagLog.error("spacingRelaunch: applyOffset failed: \(error)")
@@ -349,18 +329,15 @@ final class ProfileManager {
             }
             // The wave ignores this task's cancellation; recheck now and clean up rather than lay out a superseded profile.
             if Task.isCancelled {
-                appState.itemManager.cancelSettlingPeriod(reason: "spacingRelaunch:cancelled")
+                appState.itemManager.barSettling.note(.spacingWaveEnded(cause: nil, outcome: .cancelled))
                 return
             }
             if didRelaunch {
-                appState.itemManager.startSettlingPeriod(
-                    reason: "spacingRelaunch",
-                    expectedBundleIDs: recovered
-                )
+                appState.itemManager.barSettling.note(.appsRelaunched(expecting: recovered, cause: nil))
             } else {
                 // No-op apply: nothing churned, drop the preflight so the
                 // following applyProfileLayout proceeds without waiting.
-                appState.itemManager.cancelSettlingPeriod(reason: "spacingRelaunch:noOp")
+                appState.itemManager.barSettling.note(.spacingWaveEnded(cause: nil, outcome: .noOp))
             }
             let layoutDidRun = await appState.itemManager.applyProfileLayout(
                 pinnedHidden: pinnedHidden,
@@ -373,32 +350,12 @@ final class ProfileManager {
                 self?.recordLayoutDidNotRun(generation: generation)
             }
 
-            // Reverse pre-hook order for teardown; skip post-hooks when a newer apply cancels this task.
+            // A newer apply cancels this task; only the switch that finished is announced as applied.
             if Task.isCancelled {
                 self?.endLayoutTask(generation: generation)
                 return
             }
-            await HookRunner.runIfEnabled(profilePost, context: HookRunner.Context(
-                phase: .post,
-                scope: .profile,
-                profileID: baseContext.profileID,
-                profileName: baseContext.profileName,
-                previousProfileID: baseContext.previousID,
-                previousProfileName: baseContext.previousName
-            ))
-            // Recheck cancellation after a long profile script to avoid firing global teardown for a superseded apply.
-            if Task.isCancelled {
-                self?.endLayoutTask(generation: generation)
-                return
-            }
-            await HookRunner.runIfEnabled(globalPost, context: HookRunner.Context(
-                phase: .post,
-                scope: .global,
-                profileID: baseContext.profileID,
-                profileName: baseContext.profileName,
-                previousProfileID: baseContext.previousID,
-                previousProfileName: baseContext.previousName
-            ))
+            ProfileSwitchAnnouncer.post(.didApply, event)
 
             self?.endLayoutTask(generation: generation)
         }
@@ -406,21 +363,21 @@ final class ProfileManager {
 
     /// Returns whether the apply may restart apps for its spacing.
     private func applySnapshot(_ profile: Profile, to appState: AppState, relaunchesApps: Bool, spacingRelaunchApproved: Bool) -> Bool {
-        profile.generalSettings.apply(to: appState.settings.general)
-        profile.advancedSettings.merged(onto: .capture(from: appState.settings.advanced)).apply(to: appState.settings.advanced)
+        profile.generalSettings.apply(to: appState.settings)
+        profile.advancedSettings.merged(onto: .capture(from: appState.settings), storesAlwaysHiddenSection: profile.storesAlwaysHiddenSection)
+            .apply(to: appState.settings)
 
-        Defaults.set(profile.hotkeys, forKey: .hotkeys)
+        let hotkeys = ProfileHotkeyMerge.merged(
+            current: HotkeyBindingStore.actions.rawBindings(), profile: profile.hotkeys, knownActions: profile.hotkeyActions
+        )
+        HotkeyBindingStore.actions.setRawBindings(hotkeys)
         for hotkey in appState.settings.hotkeys.hotkeys {
-            guard let data = profile.hotkeys[hotkey.action.rawValue] else {
+            guard let data = hotkeys[hotkey.action.rawValue] else {
                 hotkey.keyCombination = nil
                 continue
             }
             do {
-                let keyCombination = try decoder.decode(
-                    KeyCombination?.self,
-                    from: data
-                )
-                hotkey.keyCombination = keyCombination
+                hotkey.keyCombination = try HotkeyBindingStore.combination(from: data)
             } catch {
                 diagLog.error(
                     "Failed to decode hotkey for \(hotkey.action.rawValue): \(error)"
@@ -449,10 +406,7 @@ final class ProfileManager {
 
         // Apply per-item hotkeys to UserDefaults, then rebuild the live hotkey
         // objects so the restored bindings register immediately.
-        Defaults.set(
-            profile.menuBarLayout.itemHotkeys ?? [:],
-            forKey: .menuBarItemHotkeys
-        )
+        HotkeyBindingStore.items.setRawBindings(profile.menuBarLayout.itemHotkeys ?? [:])
         appState.menuBarManager.rebuildItemHotkeys()
 
         // Resolve layout against this profile's groups, not the outgoing profile's.
@@ -499,7 +453,7 @@ final class ProfileManager {
         if let existing = profiles.firstIndex(where: { $0.id == metadata.id }) {
             profiles[existing] = metadata
         } else {
-            profiles.insert(metadata, at: min(max(index, 0), profiles.count))
+            profiles.insert(metadata, at: index.clamped(min: 0, max: profiles.count))
         }
         try saveManifest()
 
@@ -543,7 +497,7 @@ final class ProfileManager {
 
     /// Duplicates an existing profile with a new name.
     func duplicateProfile(id: UUID, newName: String) throws {
-        let original = try loadProfile(id: id)
+        let original = try loadProfile(id: id).withCurrentScripts(moduleDefaults: .scriptsModule)
         let duplicate = Profile(
             name: newName,
             content: original.content
@@ -567,17 +521,7 @@ final class ProfileManager {
 
     /// Exports a profile to a file, including display associations.
     func exportProfile(id: UUID, to url: URL) throws {
-        let profile = try loadProfile(id: id)
-        let meta = profiles.first { $0.id == id }
-        let entry = ProfileExportEntry(
-            profile: profile,
-            associatedDisplayUUID: meta?.associatedDisplayUUID,
-            associatedDisplayName: meta?.associatedDisplayName,
-            associatedSpaceKey: meta?.associatedSpaceKey,
-            associatedSpaceName: meta?.associatedSpaceName,
-            keepsLayoutChanges: meta?.keepsLayoutChangesSetting,
-            reappliesAtLaunch: meta?.reappliesAtLaunchSetting
-        )
+        let entry = try ProfileExportBuilder.entry(for: loadProfile(id: id), meta: profiles.first { $0.id == id })
         let bundle = ProfileExportBundle(entries: [entry])
         let data = try encoder.encode(bundle)
         try data.write(to: url, options: .atomic)
@@ -616,9 +560,10 @@ final class ProfileManager {
     /// layout when given. The one list of captured fields, so every kind of update saves the same ones.
     private func capturedContent(from appState: AppState, menuBarLayout: MenuBarLayoutSnapshot? = nil) -> ProfileContent {
         ProfileContent(
-            generalSettings: GeneralSettingsSnapshot.capture(from: appState.settings.general),
-            advancedSettings: AdvancedSettingsSnapshot.capture(from: appState.settings.advanced),
-            hotkeys: Defaults.dictionary(forKey: .hotkeys) as? [String: Data] ?? [:],
+            generalSettings: GeneralSettingsSnapshot.capture(from: appState.settings),
+            advancedSettings: AdvancedSettingsSnapshot.capture(from: appState.settings),
+            hotkeys: HotkeyBindingStore.actions.rawBindings(),
+            hotkeyActions: ProfileHotkeyMerge.currentActions,
             displayConfigurations: appState.settings.displaySettings.configurations,
             globalDisplayConfiguration: appState.settings.displaySettings.globalConfiguration,
             confirmSpacingRelaunch: appState.settings.displaySettings.confirmSpacingRelaunch,
@@ -648,7 +593,7 @@ final class ProfileManager {
         let computedItemOrder = itemManager.computeSectionOrder(
             from: itemManager.itemCache
         )
-        let persistedSectionOrder = UserDefaults.standard.dictionary(
+        let persistedSectionOrder = MenuBarEngineDefaults.store.dictionary(
             forKey: SavedSectionOrderDefaults.key
         ) as? [String: [String]] ?? [:]
 
@@ -663,18 +608,16 @@ final class ProfileManager {
         }
         // macOS 27 membership lives in RuntimeSectionController; mirror curated cache order for complete visible/hidden profile snapshots.
         let savedSectionOrder: [String: [String]] = itemOrder
-        let pinnedHiddenBundleIDs = UserDefaults.standard.array(
+        let pinnedHiddenBundleIDs = MenuBarEngineDefaults.store.array(
             forKey: "MenuBarItemManager.pinnedHiddenBundleIDs"
         ) as? [String] ?? []
-        let pinnedAlwaysHiddenBundleIDs = UserDefaults.standard.array(
+        let pinnedAlwaysHiddenBundleIDs = MenuBarEngineDefaults.store.array(
             forKey: "MenuBarItemManager.pinnedAlwaysHiddenBundleIDs"
         ) as? [String] ?? []
         let customNames = Defaults.dictionary(
             forKey: .menuBarItemCustomNames
         ) as? [String: String] ?? [:]
-        let itemHotkeys = Defaults.dictionary(
-            forKey: .menuBarItemHotkeys
-        ) as? [String: Data] ?? [:]
+        let itemHotkeys = HotkeyBindingStore.items.rawBindings()
 
         // Apply requires itemOrder and savedSectionOrder to agree; computeSectionOrder preserves closed apps and filters transient widgets.
         // Direct cache iteration would route closed saved apps through unmanaged placement instead of their saved section.
@@ -708,7 +651,7 @@ final class ProfileManager {
     // MARK: - Scoped Updates
 
     /// What parts of a profile to update.
-    enum ProfileUpdateScope {
+    enum ProfileUpdateScope: String, Codable {
         case all
         case layoutOnly
         case configurationOnly
@@ -797,45 +740,35 @@ final class ProfileManager {
     /// Broadcast spacing to every profile's display entry, creating missing entries from the global template.
     /// DisplaySettingsPane uses this to prevent the next profile reapply from reverting confirmed spacing.
     func updateAllProfilesItemSpacingOffset(displayUUID: String, offset: Double) throws {
-        let now = Date()
-        var pending: [Profile] = []
-        pending.reserveCapacity(profiles.count)
-        for meta in profiles {
-            var profile = try loadProfile(id: meta.id)
+        try updateAllProfiles { profile in
             let base = profile.displayConfigurations[displayUUID] ?? profile.globalDisplayConfiguration
             profile.displayConfigurations[displayUUID] = base.withItemSpacingOffset(offset)
-            profile.modifiedAt = now
-            pending.append(profile)
         }
-        for profile in pending {
-            let data = try encoder.encode(profile)
-            try data.write(to: profileURL(for: profile.id), options: .atomic)
-        }
-        for profile in pending {
-            if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
-                profiles[index].modifiedAt = profile.modifiedAt
-            }
-        }
-        try saveManifest()
     }
 
     /// Broadcast global configuration and optionally every display entry so profile reapply cannot revert it.
-    /// Load all profiles before writing and update the manifest once, as in spacing broadcasts, to limit partial-update failures.
     func updateAllProfilesGlobalConfiguration(
         _ config: DisplayThawBarConfiguration,
         propagateToDisplays: Bool
     ) throws {
-        let now = Date()
-        var pending: [Profile] = []
-        pending.reserveCapacity(profiles.count)
-        for meta in profiles {
-            var profile = try loadProfile(id: meta.id)
+        try updateAllProfiles { profile in
             profile.globalDisplayConfiguration = config
             if propagateToDisplays {
                 for uuid in profile.displayConfigurations.keys {
                     profile.displayConfigurations[uuid] = config
                 }
             }
+        }
+    }
+
+    /// Loads every profile before writing any and updates the manifest once, to limit partial-update failures.
+    private func updateAllProfiles(_ change: (inout Profile) -> Void) throws {
+        let now = Date()
+        var pending: [Profile] = []
+        pending.reserveCapacity(profiles.count)
+        for meta in profiles {
+            var profile = try loadProfile(id: meta.id)
+            change(&profile)
             profile.modifiedAt = now
             pending.append(profile)
         }
@@ -851,47 +784,10 @@ final class ProfileManager {
         try saveManifest()
     }
 
-    // MARK: - Profile Hooks
-
-    /// Return empty automation when a profile has no hooks or cannot be loaded.
-    func hooks(forProfileID id: UUID) -> ProfileAutomation {
-        guard let profile = try? loadProfile(id: id) else {
-            return ProfileAutomation()
-        }
-        return profile.automation ?? ProfileAutomation()
-    }
-
-    /// nil clears the hook; rewrite profile JSON and bump manifest modifiedAt for UI updates.
-    func setHook(_ hook: HookScript?, phase: HookPhase, forProfileID id: UUID) throws {
-        var profile = try loadProfile(id: id)
-        var automation = profile.automation ?? ProfileAutomation()
-        switch phase {
-        case .pre: automation.preHook = hook
-        case .post: automation.postHook = hook
-        }
-        profile.automation = automation.isEmpty ? nil : automation
-        profile.modifiedAt = Date()
-        try replaceProfile(profile)
-    }
-
-    /// Exports all profiles as a single JSON file including metadata.
-    func exportAllProfiles() -> String? {
-        var entries = [ProfileExportEntry]()
-        for meta in profiles {
-            guard let profile = try? loadProfile(id: meta.id) else { continue }
-            entries.append(ProfileExportEntry(
-                profile: profile,
-                associatedDisplayUUID: meta.associatedDisplayUUID,
-                associatedDisplayName: meta.associatedDisplayName,
-                associatedSpaceKey: meta.associatedSpaceKey,
-                associatedSpaceName: meta.associatedSpaceName,
-                keepsLayoutChanges: meta.keepsLayoutChangesSetting,
-                reappliesAtLaunch: meta.reappliesAtLaunchSetting
-            ))
-        }
-        let bundle = ProfileExportBundle(entries: entries)
-        guard let data = try? encoder.encode(bundle) else { return nil }
-        return String(data: data, encoding: .utf8)
+    /// Exports all profiles as one JSON file, with the names of any that couldn't be read.
+    func exportAllProfiles() -> (json: String?, unreadableNames: [String]) {
+        let all = ProfileExportBuilder.all(profiles, load: loadProfile(id:))
+        return ((try? encoder.encode(all.bundle)).flatMap { String(data: $0, encoding: .utf8) }, all.unreadableNames)
     }
 
     // MARK: - Space Association
@@ -900,11 +796,6 @@ final class ProfileManager {
     func setAssociatedSpace(key: String?, spaceName: String? = nil, forProfileID profileID: UUID) {
         ProfileAssociations.assignSpace(key, name: spaceName, to: profileID, in: &profiles)
         persistManifest()
-    }
-
-    /// Returns the profile associated with the given Space key, if any.
-    func profile(forSpaceKey key: String) -> ProfileMetadata? {
-        profiles.first { $0.associatedSpaceKey == key }
     }
 
     // MARK: - Display Association
@@ -941,21 +832,20 @@ final class ProfileManager {
             hotkey.disable()
         }
         hotkeyProfileMap.removeAll()
-        profileHotkeyCancellables.removeAll()
+        // With profiles off the shortcuts stay saved but nothing listens for them.
+        guard ProfilesFeature.isOnInDefaults else {
+            profileHotkeys = [:]
+            return
+        }
 
         // Clean up orphaned hotkey entries for deleted profiles.
         let profileIDs = Set(profiles.map(\.id.uuidString))
-        if var saved = Defaults.dictionary(forKey: .profileHotkeys) as? [String: Data] {
-            let before = saved.count
-            saved = saved.filter { profileIDs.contains($0.key) }
-            if saved.count != before {
-                Defaults.set(saved, forKey: .profileHotkeys)
-            }
+        let store = HotkeyBindingStore.profiles
+        let everySaved = store.rawBindings()
+        let saved = everySaved.filter { profileIDs.contains($0.key) }
+        if saved.count != everySaved.count {
+            store.setRawBindings(saved)
         }
-
-        let saved = Defaults.dictionary(forKey: .profileHotkeys) as? [String: Data] ?? [:]
-        let dec = JSONDecoder()
-        let enc = JSONEncoder()
 
         var newHotkeys: [UUID: Hotkey] = [:]
         for meta in profiles {
@@ -967,7 +857,7 @@ final class ProfileManager {
             hotkey.performSetup(with: appState)
 
             if let data = saved[meta.id.uuidString],
-               let combo = try? dec.decode(KeyCombination?.self, from: data)
+               let combo = try? HotkeyBindingStore.combination(from: data)
             {
                 hotkey.keyCombination = combo
             }
@@ -978,13 +868,7 @@ final class ProfileManager {
             hotkey.keyCombinationDidChange = { [weak self, weak hotkey] in
                 guard let self, let hotkey else { return }
                 let newCombo = hotkey.keyCombination
-                var dict = Defaults.dictionary(forKey: .profileHotkeys) as? [String: Data] ?? [:]
-                if let combo = newCombo, let data = try? enc.encode(combo) {
-                    dict[profileID.uuidString] = data
-                } else {
-                    dict.removeValue(forKey: profileID.uuidString)
-                }
-                Defaults.set(dict, forKey: .profileHotkeys)
+                try? store.set(newCombo, for: profileID.uuidString)
                 hotkeyProfileMap[ObjectIdentifier(hotkey)] = newCombo != nil ? profileID : nil
             }
 
@@ -1015,6 +899,7 @@ final class ProfileManager {
     func applyFocusFilterProfile(
         requested idString: String? = UserDefaults.standard.string(forKey: "FocusFilterRequestedProfileID")
     ) async {
+        guard ProfilesFeature.isOnInDefaults else { return }
         guard let idString, let profileID = UUID(uuidString: idString) else { return }
 
         guard profileID != activeProfileID, !keepsLiveLayoutAtLaunch(profileID: profileID) else {
@@ -1053,6 +938,7 @@ final class ProfileManager {
     /// Reapply after spacing relaunch resets positions, since auto-switch does not fire for the same active profile.
     /// applyOffset no-ops and layout waits for expected-set settling; the active profile remains unchanged.
     func reapplyActiveProfile() {
+        guard ProfilesFeature.isOnInDefaults else { return }
         guard let appState else { return }
         guard let activeID = activeProfileID else { return }
         do {
@@ -1066,12 +952,15 @@ final class ProfileManager {
 
     /// Applies the profile associated with the given display UUID, if any.
     private func applyProfileForDisplay(uuid: String) async {
+        // Profiles switch on their own only while they are on.
+        guard ProfilesFeature.isOnInDefaults else { return }
         guard let meta = profiles.first(where: { $0.associatedDisplayUUID == uuid }), meta.id != activeProfileID, let appState else { return }
         switchAutomatically(to: meta, on: appState, trigger: "display \(uuid)", relaunchesApps: false)
     }
 
     /// Applies the profile associated with the given Space key, if any.
     private func applyProfileForSpace(key: String) async {
+        guard ProfilesFeature.isOnInDefaults else { return }
         guard let meta = profile(forSpaceKey: key), meta.id != activeProfileID, let appState else { return }
         switchAutomatically(to: meta, on: appState, trigger: "Space \(key)")
     }
@@ -1113,6 +1002,7 @@ final class ProfileManager {
                 keepsLayoutChangesSetting: entry.keepsLayoutChanges,
                 reappliesAtLaunchSetting: entry.reappliesAtLaunch
             ))
+            ProfileApplyShortcuts().adopt(entry.applyShortcut, for: imported.id)
 
             // Any existing profile that owns this display or Space gives it up; foreign-Mac Space keys stay inert.
             if let displayUUID = entry.associatedDisplayUUID {

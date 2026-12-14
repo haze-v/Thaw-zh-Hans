@@ -9,37 +9,26 @@ import AppKit
 import SwiftUI
 import ThawUI
 
-/// Permission step for first-launch onboarding and for startup recovery when
-/// a grant went missing. Onboarding asks for one required grant at a time;
-/// recovery lists every permission and allows continuing without optional ones.
+/// The permissions window's list, for first-launch onboarding and for startup recovery when a grant went
+/// missing. Onboarding lists what Thaw needs; recovery adds the optional ones.
 struct ThawPermissionsView: View {
     enum Mode {
-        /// First launch: Accessibility only, one primary action, and a way
-        /// out for a window that has no close button.
+        /// First launch: the required permissions only.
         case onboarding
-        /// Startup recovery: every permission, with a limited-mode continue
-        /// when only the optional ones are missing.
+        /// Startup recovery: every permission, the optional ones in their own group.
         case recovery
     }
 
     @Environment(AppPermissions.self) private var permissions
 
     private let mode: Mode
-    /// Whether granting here ends onboarding, so the button offers to open the app.
-    private let finishesFlow: Bool
     private let onContinue: () -> Void
-
-    @State private var appeared = false
-
-    /// Whether Grant Access was pressed on this visit; gates the waiting row.
-    @State private var hasRequested = false
 
     /// - Parameters:
     ///   - mode: Defaults to Mode.recovery.
     ///   - onContinue: Called once the user has finished with the step.
-    init(mode: Mode = .recovery, finishesFlow: Bool = false, onContinue: @escaping () -> Void) {
+    init(mode: Mode = .recovery, onContinue: @escaping () -> Void) {
         self.mode = mode
-        self.finishesFlow = finishesFlow
         self.onContinue = onContinue
     }
 
@@ -47,289 +36,150 @@ struct ThawPermissionsView: View {
         permissions.permissionsState != .missing
     }
 
-    private var allGranted: Bool {
-        permissions.permissionsState == .hasAll
+    private var headerMessage: LocalizedStringResource {
+        switch mode {
+        case .onboarding:
+            "\(Constants.displayName) needs these to see and arrange your menu bar items. Permission checks stay on your Mac."
+        case .recovery:
+            "\(Constants.displayName) needs the required ones to see and arrange your menu bar items. Permission checks stay on your Mac."
+        }
+    }
+
+    private var optionalPermissions: [Permission] {
+        permissions.allPermissions.filter { !$0.isRequired }
     }
 
     var body: some View {
-        // Centred between matched spacers, as the welcome screen is; the
-        // minimum spacing handles Larger Text with no spare height.
-        VStack(spacing: 0) {
-            Spacer(minLength: ThawSpacing.section)
-            switch mode {
-            case .onboarding:
-                onboardingLayout
-            case .recovery:
-                recoveryLayout
+        OnboardingPage {
+            VStack(spacing: ThawSpacing.gutter) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 64, height: 64)
+                    .accessibilityHidden(true)
+
+                OnboardingHeader(title: Text("Allow access"), message: Text(headerMessage))
+
+                lists
             }
-            Spacer(minLength: ThawSpacing.section)
+        } footer: {
+            footer
         }
-        .padding(.horizontal, ThawSpacing.section)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // The onboarding window has no close button, so offer a small way out.
-        .overlay(alignment: .bottomTrailing) {
-            HStack(spacing: 0) {
-                ReducedModeOfferButton()
-                if mode == .onboarding {
-                    quitButton
-                }
-            }
-        }
-        .background(VisualEffectBackground())
         .onAppear {
             // Preflight only: appearing must never raise a Screen Recording
             // prompt. The async probe is for the continue button.
             permissions.refreshPermissionsState()
-            // A local curve because ThawMotion has no bouncy one.
-            withThawAnimation(.spring(duration: 0.6, bounce: 0.3)) {
-                appeared = true
+        }
+    }
+
+    @ViewBuilder
+    private var lists: some View {
+        switch mode {
+        case .onboarding:
+            PermissionList(permissions: permissions.requiredPermissions, strings: .thaw)
+        case .recovery:
+            VStack(alignment: .leading, spacing: ThawSpacing.compact) {
+                groupTitle("Required")
+                PermissionList(permissions: permissions.requiredPermissions, strings: .thaw)
+                groupTitle("Optional")
+                    .padding(.top, ThawSpacing.base)
+                PermissionList(permissions: optionalPermissions, strings: .thaw)
             }
         }
     }
 
-    // MARK: - Recovery
-
-    private var recoveryLayout: some View {
-        VStack(spacing: ThawSpacing.gutter) {
-            header(
-                title: "Enable Permissions",
-                body: "\(Constants.displayName) uses the permissions below to manage your menu bar. Permission checks happen on your Mac."
-            )
-
-            // Two cards a row, as the bento lays out its cards: four across
-            // left each one too narrow for its details.
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: ThawSpacing.inset, alignment: .top), count: 2),
-                spacing: ThawSpacing.inset
-            ) {
-                ForEach(permissions.allPermissions) { permission in
-                    OnboardingPermissionCard(permission: permission)
-                }
-            }
-            .frame(maxWidth: 620)
-
-            privacyRow
-
-            VStack(spacing: ThawSpacing.base) {
-                OnboardingPrimaryButton {
-                    Task {
-                        await permissions.refreshPermissionsState()
-                        onContinue()
-                    }
-                } label: {
-                    Text(requiredGranted && !allGranted ? "Continue Without Screen Recording" : "Continue")
-                }
-                .disabled(!requiredGranted)
-
-                Text("Accessibility is required to continue.")
-                    .font(ThawType.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .opacity(requiredGranted ? 0 : 1)
-            }
-            .padding(.top, ThawSpacing.base)
-        }
+    private func groupTitle(_ title: LocalizedStringResource) -> some View {
+        Text(title)
+            .font(ThawType.sublabel.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.leading, ThawSpacing.inset)
+            .accessibilityAddTraits(.isHeader)
     }
 
-    // MARK: - Onboarding
+    @ViewBuilder
+    private var footer: some View {
+        // The window has no close button while access is missing.
+        OnboardingQuitButton(help: "Quit \(Constants.displayName) without granting access")
 
-    private var onboardingLayout: some View {
-        VStack(spacing: ThawSpacing.gutter) {
-            header(
-                title: "Allow access",
-                body: onboardingHeaderBody
-            )
+        Spacer(minLength: ThawSpacing.base)
 
-            // The page's primary action is below, so no second Grant button.
-            OnboardingPermissionCard(permission: focusPermission, showsRequestButton: false)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 420)
-
-            privacyRow
-
-            onboardingActions(for: focusPermission)
-                .padding(.top, ThawSpacing.base)
-        }
+        OnboardingContinueButton(title: "Continue", action: finish)
+            .disabled(!requiredGranted)
     }
 
-    /// The first required grant still missing, Accessibility first, so the
-    /// step never gates on a permission it did not ask for.
-    private var focusPermission: Permission {
-        permissions.requiredPermissions.first { !$0.hasPermission } ?? permissions.accessibility
-    }
-
-    /// Copy branches on this instead of interpolating a permission name, so
-    /// each sentence stays a literal the string catalog can extract.
-    private var focusIsAccessibility: Bool {
-        focusPermission === permissions.accessibility
-    }
-
-    private var onboardingHeaderBody: LocalizedStringKey {
-        if focusIsAccessibility {
-            return finishesFlow
-                ? "One last thing: \(Constants.displayName) needs Accessibility to see and move your menu bar items. Permission checks stay on your Mac."
-                : "\(Constants.displayName) needs Accessibility to see and move your menu bar items. Permission checks stay on your Mac."
-        }
-        return finishesFlow
-            ? "One last thing: \(Constants.displayName) needs the menu bar layout table to reorder items without taking over your cursor. You choose that one file yourself."
-            : "\(Constants.displayName) needs the menu bar layout table to reorder items without taking over your cursor. You choose that one file yourself."
-    }
-
-    /// The page's action, its waiting state, and the System Settings route
-    /// after a declined prompt.
-    private func onboardingActions(for permission: Permission) -> some View {
-        VStack(spacing: ThawSpacing.base) {
-            if permission.wasDeclined {
-                SettingsWarningPill(
-                    title: focusIsAccessibility
-                        ? "Accessibility was not turned on"
-                        : "Access to the layout table was not granted",
-                    message: focusIsAccessibility
-                        ? "Open System Settings, go to Privacy & Security \(Constants.menuArrow) Accessibility, and turn on \(Constants.displayName)."
-                        : "Choose the file again, or give \(Constants.displayName) Full Disk Access in System Settings instead.",
-                    actionTitle: "Open System Settings",
-                    action: { permission.openSettingsPane() }
-                )
-                .frame(maxWidth: 520)
-                .transition(.opacity)
-            }
-
-            OnboardingPrimaryButton {
-                if permission.hasPermission {
-                    // Preflight only: the async probe can raise a Screen
-                    // Recording prompt this page never mentioned.
-                    permissions.refreshPermissionsState()
-                    onContinue()
-                } else {
-                    hasRequested = true
-                    permission.performRequest()
-                }
-            } label: {
-                Text(onboardingActionTitle(for: permission))
-            }
-
-            if hasRequested, !permission.hasPermission {
-                HStack(spacing: ThawSpacing.compact) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(focusIsAccessibility ? "Waiting for Accessibility…" : "Waiting for access…")
-                }
-                .font(ThawType.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityElement(children: .combine)
-                .transition(.opacity)
+    private func finish() {
+        switch mode {
+        case .onboarding:
+            // Preflight only: the async probe can raise a Screen Recording
+            // prompt this page never mentioned.
+            permissions.refreshPermissionsState()
+            onContinue()
+        case .recovery:
+            Task {
+                await permissions.refreshPermissionsState()
+                onContinue()
             }
         }
-        .thawAnimation(ThawMotion.settle, value: permission.wasDeclined)
-        .thawAnimation(ThawMotion.settle, value: permission.hasPermission)
-    }
-
-    private func onboardingActionTitle(for permission: Permission) -> LocalizedStringKey {
-        if !permission.hasPermission {
-            return "Grant Access"
-        }
-        return finishesFlow ? "Open \(Constants.displayName)" : "Continue"
-    }
-
-    private var quitButton: some View {
-        Button {
-            NSApp.terminate(nil)
-        } label: {
-            Text("Quit \(Constants.displayName)")
-                .font(ThawType.caption)
-                .foregroundStyle(.secondary)
-        }
-        .buttonStyle(.plain)
-        .keyboardShortcut("q")
-        .help("Quit \(Constants.displayName) without granting access")
-        .accessibilityLabel(Text("Quit \(Constants.displayName)"))
-        .padding(.trailing, ThawSpacing.gutter)
-        .padding(.bottom, ThawSpacing.inset)
-    }
-
-    // MARK: - Shared
-
-    private func header(title: LocalizedStringKey, body: LocalizedStringKey) -> some View {
-        VStack(spacing: ThawSpacing.compact) {
-            Text(title)
-                .font(ThawType.display)
-                .multilineTextAlignment(.center)
-
-            Text(body)
-                .font(ThawType.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 460)
-        }
-        .scaleEffect(appeared ? 1 : 0.96)
-        .opacity(appeared ? 1 : 0)
-    }
-
-    /// The privacy facts as the welcome screen's capsules, in one row.
-    private var privacyRow: some View {
-        HStack(spacing: ThawSpacing.base) {
-            OnboardingFactCapsule(
-                symbol: "hand.raised",
-                label: Text("No analytics or tracking"),
-                spoken: Text("No analytics or usage tracking")
-            )
-            OnboardingFactCapsule(
-                symbol: "lock",
-                label: Text("Permission checks stay on your Mac"),
-                spoken: Text("Permission checks stay on your Mac")
-            )
-            OnboardingFactCapsule(
-                symbol: "lock.open",
-                label: Text("Open source"),
-                spoken: Text("Open source under GPL; inspect how it works")
-            )
-        }
-        .frame(maxWidth: 560)
     }
 }
 
-private struct OnboardingPermissionCard: View {
-    let permission: Permission
+// MARK: - Row copy
 
-    /// Off in onboarding, where the page's primary action grants instead.
-    var showsRequestButton = true
+extension Permission {
+    /// After a declined file panel the request control opens System Settings, so the row keeps the panel too.
+    var offersChoosingFileAgain: Bool {
+        requestOpensFilePanel && wasDeclined && hasSettingsPane && !hasPermission
+    }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: ThawSpacing.inset) {
-            PermissionLabel(
-                permission: permission,
-                titleFont: ThawType.heading,
-                badgePlacement: .below
-            )
+    /// A declined prompt sends the person to System Settings, so the row keeps waiting beside Open System Settings.
+    /// A dismissed file panel is a plain no, and the row offers the file again instead.
+    var waitsAfterDecline: Bool {
+        requestState == .declined(waiting: true) && hasSettingsPane && !offersChoosingFileAgain
+    }
 
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(permission.onboardingDetails, id: \.self) { detail in
-                    HStack(alignment: .top, spacing: 6) {
-                        // A 3pt bullet, not type: no text style is this small.
-                        Image(systemName: "circle.fill")
-                            .font(.system(size: 3))
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 5)
-
-                        Text(detail)
-                            .font(ThawType.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Spacer(minLength: 0)
-
-            if showsRequestButton || permission.hasPermission {
-                PermissionStatusControl(permission: permission, layout: .filled)
-            }
+    /// The line under the row's title: what to turn on after a decline, or the relaunch note for a file granted here.
+    func subtitle(grantedWhileShown: Bool) -> String {
+        if hasPermission {
+            guard grantedWhileShown, requestOpensFilePanel else { return summary }
+            return String(localized: "You may need to quit and reopen \(Constants.displayName) before it takes effect.")
         }
-        .padding(ThawSpacing.inset)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .thawGlass(.panel, in: RoundedRectangle(cornerRadius: ThawRadius.card, style: .continuous))
-        .thawAnimation(ThawMotion.settle, value: permission.hasPermission)
+        return wasDeclined ? declinedHint ?? summary : summary
     }
 }
+
+#if DEBUG
+    /// The access step and the recovery screen, on sample permissions.
+    private struct PermissionsPreview: View {
+        let mode: ThawPermissionsView.Mode
+        @State var permissions: AppPermissions
+
+        var body: some View {
+            ThawPermissionsView(mode: mode, onContinue: { /* Preview only. */ })
+                .environment(permissions)
+                .onboardingPreviewFrame()
+        }
+    }
+
+    #Preview("Access") {
+        PermissionsPreview(mode: .onboarding, permissions: OnboardingPreview.permissions())
+    }
+
+    #Preview("Access, declined") {
+        PermissionsPreview(mode: .onboarding, permissions: OnboardingPreview.permissions(answer: .declines))
+    }
+
+    #Preview("Access, Accessibility granted") {
+        PermissionsPreview(mode: .onboarding, permissions: OnboardingPreview.permissions(granted: [.accessibility]))
+    }
+
+    #Preview("Missing permissions") {
+        PermissionsPreview(mode: .recovery, permissions: OnboardingPreview.permissions())
+    }
+
+    #Preview("Missing permissions, only optional ones") {
+        PermissionsPreview(
+            mode: .recovery,
+            permissions: OnboardingPreview.permissions(granted: [.accessibility, .fullDiskAccess])
+        )
+    }
+#endif

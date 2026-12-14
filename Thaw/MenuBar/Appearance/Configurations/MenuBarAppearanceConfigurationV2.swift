@@ -53,7 +53,7 @@ nonisolated struct MenuBarAppearanceConfigurationV2: Hashable {
     var resolvedThawBarAppearance: ResolvedThawBarAppearance {
         if thawBarAppearance.overridesMenuBar {
             return ResolvedThawBarAppearance(
-                hasRoundedShape: thawBarAppearance.hasRoundedShape,
+                cornerRoundness: thawBarAppearance.cornerRoundness,
                 fillConfiguration: thawBarAppearance.fillConfiguration
             )
         }
@@ -63,7 +63,7 @@ nonisolated struct MenuBarAppearanceConfigurationV2: Hashable {
         if shapeKind == .noShape {
             fill.hasBorder = false
         }
-        return ResolvedThawBarAppearance(hasRoundedShape: hasRoundedShape, fillConfiguration: fill)
+        return ResolvedThawBarAppearance(cornerRoundness: shapeRoundness, fillConfiguration: fill)
     }
 }
 
@@ -176,11 +176,21 @@ nonisolated struct MenuBarAppearancePartialConfiguration: Hashable {
     var backgroundUsesAccentColor = false
     /// Whether tintColor follows the system accent color, as above.
     var tintUsesAccentColor = false
-    /// Sync background glass with System Settings: Regular for Tinted, Clear for Clear.
-    var backgroundGlassFollowsSystem = false
-    /// Whether tintGlassStyle follows the system's Liquid Glass setting.
-    var tintGlassFollowsSystem = false
+    /// Whether plain background glass takes a tint; see MenuBarGlassFinish.
+    var backgroundGlassIsTinted = false
+    /// Whether plain shape-fill glass takes a tint.
+    var tintGlassIsTinted = false
     var borderStyle: MenuBarBorderStyle = .solid
+
+    var backgroundGlassFinish: MenuBarGlassFinish {
+        get { MenuBarGlassFinish(style: backgroundGlassStyle, isTinted: backgroundGlassIsTinted) }
+        set { (backgroundGlassStyle, backgroundGlassIsTinted) = (newValue.style, newValue.isTinted) }
+    }
+
+    var tintGlassFinish: MenuBarGlassFinish {
+        get { MenuBarGlassFinish(style: tintGlassStyle, isTinted: tintGlassIsTinted) }
+        set { (tintGlassStyle, tintGlassIsTinted) = (newValue.style, newValue.isTinted) }
+    }
 }
 
 // MARK: Default Partial Configuration
@@ -238,6 +248,9 @@ nonisolated extension MenuBarAppearancePartialConfiguration: Codable {
         case tintGlassIsColored
         case backgroundUsesAccentColor
         case tintUsesAccentColor
+        case backgroundGlassIsTinted
+        case tintGlassIsTinted
+        /// Only read, with the next key, to move Match System, which older builds wrote, to plain glass.
         case backgroundGlassFollowsSystem
         case tintGlassFollowsSystem
         case borderStyle
@@ -246,6 +259,7 @@ nonisolated extension MenuBarAppearancePartialConfiguration: Codable {
     init(from decoder: any Decoder) throws {
         let stored = try decoder.container(keyedBy: CodingKeys.self)
         let fallback = Self.defaultConfiguration
+        let (backgroundGlass, tintGlass) = try MenuBarGlassFinish.decodeSurfaces(from: stored, fallback: fallback)
 
         try self.init(
             hasShadow: stored.value(forKey: .hasShadow, or: fallback.hasShadow),
@@ -264,19 +278,25 @@ nonisolated extension MenuBarAppearancePartialConfiguration: Codable {
             backgroundHasBorder: stored.value(forKey: .backgroundHasBorder, or: fallback.backgroundHasBorder),
             backgroundBorderColor: stored.color(forKey: .backgroundBorderColor, or: fallback.backgroundBorderColor),
             backgroundBorderWidth: stored.value(forKey: .backgroundBorderWidth, or: fallback.backgroundBorderWidth),
-            backgroundGlassStyle: stored.value(forKey: .backgroundGlassStyle, or: fallback.backgroundGlassStyle),
-            tintGlassStyle: stored.value(forKey: .tintGlassStyle, or: fallback.tintGlassStyle),
+            backgroundGlassStyle: backgroundGlass.style,
+            tintGlassStyle: tintGlass.style,
             backgroundGlassIsColored: stored.value(forKey: .backgroundGlassIsColored, or: fallback.backgroundGlassIsColored),
             tintGlassIsColored: stored.value(forKey: .tintGlassIsColored, or: fallback.tintGlassIsColored),
             backgroundUsesAccentColor: stored.value(forKey: .backgroundUsesAccentColor, or: fallback.backgroundUsesAccentColor),
             tintUsesAccentColor: stored.value(forKey: .tintUsesAccentColor, or: fallback.tintUsesAccentColor),
-            backgroundGlassFollowsSystem: stored.value(forKey: .backgroundGlassFollowsSystem, or: fallback.backgroundGlassFollowsSystem),
-            tintGlassFollowsSystem: stored.value(forKey: .tintGlassFollowsSystem, or: fallback.tintGlassFollowsSystem),
+            backgroundGlassIsTinted: backgroundGlass.isTinted,
+            tintGlassIsTinted: tintGlass.isTinted,
             borderStyle: stored.value(forKey: .borderStyle, or: fallback.borderStyle)
         )
     }
 
     func encode(to encoder: any Encoder) throws {
+        try encode(to: encoder, includesBorderStyle: true)
+    }
+
+    /// Writes every value beside whatever else the encoder holds. The Thaw Bar's own look has no border style
+    /// and has never stored one, so it leaves that key out.
+    func encode(to encoder: any Encoder, includesBorderStyle: Bool) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(hasShadow, forKey: .hasShadow)
         try values.encode(hasBorder, forKey: .hasBorder)
@@ -300,9 +320,11 @@ nonisolated extension MenuBarAppearancePartialConfiguration: Codable {
         try values.encode(tintGlassIsColored, forKey: .tintGlassIsColored)
         try values.encode(backgroundUsesAccentColor, forKey: .backgroundUsesAccentColor)
         try values.encode(tintUsesAccentColor, forKey: .tintUsesAccentColor)
-        try values.encode(backgroundGlassFollowsSystem, forKey: .backgroundGlassFollowsSystem)
-        try values.encode(tintGlassFollowsSystem, forKey: .tintGlassFollowsSystem)
-        try values.encode(borderStyle, forKey: .borderStyle)
+        try values.encode(backgroundGlassIsTinted, forKey: .backgroundGlassIsTinted)
+        try values.encode(tintGlassIsTinted, forKey: .tintGlassIsTinted)
+        if includesBorderStyle {
+            try values.encode(borderStyle, forKey: .borderStyle)
+        }
     }
 
     /// This configuration with every accent-following color set to accent.
@@ -313,19 +335,6 @@ nonisolated extension MenuBarAppearancePartialConfiguration: Codable {
         }
         if copy.tintUsesAccentColor {
             copy.tintColor = accent
-        }
-        return copy
-    }
-
-    /// Sets system-following glass to Regular for Tinted or Clear for Clear.
-    func withSystemGlass(tinted: Bool) -> Self {
-        var copy = self
-        let style: MenuBarGlassStyle = tinted ? .regular : .clear
-        if copy.backgroundGlassFollowsSystem {
-            copy.backgroundGlassStyle = style
-        }
-        if copy.tintGlassFollowsSystem {
-            copy.tintGlassStyle = style
         }
         return copy
     }
@@ -356,177 +365,54 @@ private nonisolated extension KeyedEncodingContainer {
 // MARK: - ResolvedThawBarAppearance
 
 /// Resolves inheritance once so the renderer uses one consistent appearance.
+@dynamicMemberLookup
 nonisolated struct ResolvedThawBarAppearance: Hashable {
-    var hasRoundedShape: Bool
+    var cornerRoundness: Double
     var fillConfiguration: MenuBarAppearancePartialConfiguration
 
-    var hasShadow: Bool {
-        fillConfiguration.hasShadow
-    }
-
-    var hasBorder: Bool {
-        fillConfiguration.hasBorder
-    }
-
-    var borderColor: CGColor {
-        fillConfiguration.borderColor
-    }
-
-    var borderWidth: Double {
-        fillConfiguration.borderWidth
-    }
-
-    var tintKind: MenuBarTintKind {
-        fillConfiguration.tintKind
-    }
-
-    var tintColor: CGColor {
-        fillConfiguration.tintColor
-    }
-
-    var tintGradient: ThawGradient {
-        fillConfiguration.tintGradient
-    }
-
-    var tintOpacity: Double {
-        fillConfiguration.tintOpacity
-    }
-
-    var backgroundKind: MenuBarBackgroundKind {
-        fillConfiguration.backgroundKind
-    }
-
-    var backgroundColor: CGColor {
-        fillConfiguration.backgroundColor
-    }
-
-    var backgroundGradient: ThawGradient {
-        fillConfiguration.backgroundGradient
-    }
-
-    var backgroundOpacity: Double {
-        fillConfiguration.backgroundOpacity
-    }
-
-    var backgroundHasShadow: Bool {
-        fillConfiguration.backgroundHasShadow
-    }
-
-    var backgroundHasBorder: Bool {
-        fillConfiguration.backgroundHasBorder
-    }
-
-    var backgroundBorderColor: CGColor {
-        fillConfiguration.backgroundBorderColor
-    }
-
-    var backgroundBorderWidth: Double {
-        fillConfiguration.backgroundBorderWidth
-    }
-
-    var backgroundGlassStyle: MenuBarGlassStyle {
-        fillConfiguration.backgroundGlassStyle
-    }
-
-    var tintGlassStyle: MenuBarGlassStyle {
-        fillConfiguration.tintGlassStyle
-    }
-
-    var backgroundGlassIsColored: Bool {
-        fillConfiguration.backgroundGlassIsColored
-    }
-
-    var tintGlassIsColored: Bool {
-        fillConfiguration.tintGlassIsColored
+    /// Reads a fill value, such as tintKind, straight off the resolved look.
+    subscript<Value>(dynamicMember keyPath: KeyPath<MenuBarAppearancePartialConfiguration, Value>) -> Value {
+        fillConfiguration[keyPath: keyPath]
     }
 }
 
 // MARK: - ThawBarAppearance
 
-/// An optional, independently stored appearance for the floating bar.
+/// An optional, independently stored appearance for the floating bar: MenuBarAppearancePartialConfiguration's
+/// fill values, stored flat beside the two the bar adds.
+@dynamicMemberLookup
 nonisolated struct ThawBarAppearance: Hashable {
     var overridesMenuBar: Bool
-    var hasRoundedShape: Bool
-    var hasShadow: Bool
-    var hasBorder: Bool
-    var borderColor: CGColor
-    var borderWidth: Double
-    var tintKind: MenuBarTintKind
-    var tintColor: CGColor
-    var tintGradient: ThawGradient
-    var tintOpacity: Double
-    var backgroundKind: MenuBarBackgroundKind
-    var backgroundColor: CGColor
-    var backgroundGradient: ThawGradient
-    var backgroundOpacity: Double
-    var backgroundHasShadow: Bool
-    var backgroundHasBorder: Bool
-    var backgroundBorderColor: CGColor
-    var backgroundBorderWidth: Double
-    var backgroundGlassStyle: MenuBarGlassStyle
-    var tintGlassStyle: MenuBarGlassStyle
-    var backgroundGlassIsColored: Bool
-    var tintGlassIsColored: Bool
-    var backgroundUsesAccentColor = false
-    var tintUsesAccentColor = false
-    var backgroundGlassFollowsSystem = false
-    var tintGlassFollowsSystem = false
+    var cornerRoundness: Double
+    private var fill: MenuBarAppearancePartialConfiguration
 
+    /// The bar's tint, background, border and shadow. The Thaw Bar draws solid borders only,
+    /// so whatever border style comes in is set back to solid.
     var fillConfiguration: MenuBarAppearancePartialConfiguration {
-        get {
-            MenuBarAppearancePartialConfiguration(
-                hasShadow: hasShadow,
-                hasBorder: hasBorder,
-                borderColor: borderColor,
-                borderWidth: borderWidth,
-                tintKind: tintKind,
-                tintColor: tintColor,
-                tintGradient: tintGradient,
-                tintOpacity: tintOpacity,
-                backgroundKind: backgroundKind,
-                backgroundColor: backgroundColor,
-                backgroundGradient: backgroundGradient,
-                backgroundOpacity: backgroundOpacity,
-                backgroundHasShadow: backgroundHasShadow,
-                backgroundHasBorder: backgroundHasBorder,
-                backgroundBorderColor: backgroundBorderColor,
-                backgroundBorderWidth: backgroundBorderWidth,
-                backgroundGlassStyle: backgroundGlassStyle,
-                tintGlassStyle: tintGlassStyle,
-                backgroundGlassIsColored: backgroundGlassIsColored,
-                tintGlassIsColored: tintGlassIsColored,
-                backgroundUsesAccentColor: backgroundUsesAccentColor,
-                tintUsesAccentColor: tintUsesAccentColor,
-                backgroundGlassFollowsSystem: backgroundGlassFollowsSystem,
-                tintGlassFollowsSystem: tintGlassFollowsSystem
-            )
-        }
+        get { fill }
+        set { fill = Self.solidBordered(newValue) }
+    }
+
+    init(overridesMenuBar: Bool, cornerRoundness: Double, fillConfiguration: MenuBarAppearancePartialConfiguration) {
+        self.overridesMenuBar = overridesMenuBar
+        self.cornerRoundness = cornerRoundness
+        self.fill = Self.solidBordered(fillConfiguration)
+    }
+
+    /// Reads and writes a fill value, such as tintKind, straight on the look.
+    subscript<Value>(dynamicMember keyPath: WritableKeyPath<MenuBarAppearancePartialConfiguration, Value>) -> Value {
+        get { fill[keyPath: keyPath] }
         set {
-            hasShadow = newValue.hasShadow
-            hasBorder = newValue.hasBorder
-            borderColor = newValue.borderColor
-            borderWidth = newValue.borderWidth
-            tintKind = newValue.tintKind
-            tintColor = newValue.tintColor
-            tintGradient = newValue.tintGradient
-            tintOpacity = newValue.tintOpacity
-            backgroundKind = newValue.backgroundKind
-            backgroundColor = newValue.backgroundColor
-            backgroundGradient = newValue.backgroundGradient
-            backgroundOpacity = newValue.backgroundOpacity
-            backgroundHasShadow = newValue.backgroundHasShadow
-            backgroundHasBorder = newValue.backgroundHasBorder
-            backgroundBorderColor = newValue.backgroundBorderColor
-            backgroundBorderWidth = newValue.backgroundBorderWidth
-            backgroundGlassStyle = newValue.backgroundGlassStyle
-            tintGlassStyle = newValue.tintGlassStyle
-            backgroundGlassIsColored = newValue.backgroundGlassIsColored
-            tintGlassIsColored = newValue.tintGlassIsColored
-            backgroundUsesAccentColor = newValue.backgroundUsesAccentColor
-            tintUsesAccentColor = newValue.tintUsesAccentColor
-            backgroundGlassFollowsSystem = newValue.backgroundGlassFollowsSystem
-            tintGlassFollowsSystem = newValue.tintGlassFollowsSystem
+            var updated = fill
+            updated[keyPath: keyPath] = newValue
+            fillConfiguration = updated
         }
+    }
+
+    private static func solidBordered(_ configuration: MenuBarAppearancePartialConfiguration) -> MenuBarAppearancePartialConfiguration {
+        var configuration = configuration
+        configuration.borderStyle = .solid
+        return configuration
     }
 }
 
@@ -541,143 +427,36 @@ nonisolated extension MenuBarAppearanceConfigurationV2 {
         copy.thawBarAppearance.fillConfiguration = copy.thawBarAppearance.fillConfiguration.withAccentColor(accent)
         return copy
     }
-
-    /// This configuration with every system-following glass style, in every
-    /// mode and in the Thaw Bar's own look, set for the system setting.
-    func withSystemGlass(tinted: Bool) -> Self {
-        var copy = self
-        copy.staticConfiguration = copy.staticConfiguration.withSystemGlass(tinted: tinted)
-        copy.lightModeConfiguration = copy.lightModeConfiguration.withSystemGlass(tinted: tinted)
-        copy.darkModeConfiguration = copy.darkModeConfiguration.withSystemGlass(tinted: tinted)
-        copy.thawBarAppearance.fillConfiguration = copy.thawBarAppearance.fillConfiguration.withSystemGlass(tinted: tinted)
-        return copy
-    }
 }
 
 nonisolated extension ThawBarAppearance {
-    static let defaultConfiguration = ThawBarAppearance(
-        overridesMenuBar: false,
-        hasRoundedShape: false,
-        hasShadow: MenuBarAppearancePartialConfiguration.defaultConfiguration.hasShadow,
-        hasBorder: MenuBarAppearancePartialConfiguration.defaultConfiguration.hasBorder,
-        borderColor: MenuBarAppearancePartialConfiguration.defaultConfiguration.borderColor,
-        borderWidth: MenuBarAppearancePartialConfiguration.defaultConfiguration.borderWidth,
-        tintKind: MenuBarAppearancePartialConfiguration.defaultConfiguration.tintKind,
-        tintColor: MenuBarAppearancePartialConfiguration.defaultConfiguration.tintColor,
-        tintGradient: MenuBarAppearancePartialConfiguration.defaultConfiguration.tintGradient,
-        tintOpacity: MenuBarAppearancePartialConfiguration.defaultConfiguration.tintOpacity,
-        backgroundKind: MenuBarAppearancePartialConfiguration.defaultConfiguration.backgroundKind,
-        backgroundColor: MenuBarAppearancePartialConfiguration.defaultConfiguration.backgroundColor,
-        backgroundGradient: MenuBarAppearancePartialConfiguration.defaultConfiguration.backgroundGradient,
-        backgroundOpacity: MenuBarAppearancePartialConfiguration.defaultConfiguration.backgroundOpacity,
-        backgroundHasShadow: MenuBarAppearancePartialConfiguration.defaultConfiguration.backgroundHasShadow,
-        backgroundHasBorder: MenuBarAppearancePartialConfiguration.defaultConfiguration.backgroundHasBorder,
-        backgroundBorderColor: MenuBarAppearancePartialConfiguration.defaultConfiguration.backgroundBorderColor,
-        backgroundBorderWidth: MenuBarAppearancePartialConfiguration.defaultConfiguration.backgroundBorderWidth,
-        backgroundGlassStyle: MenuBarAppearancePartialConfiguration.defaultConfiguration.backgroundGlassStyle,
-        tintGlassStyle: MenuBarAppearancePartialConfiguration.defaultConfiguration.tintGlassStyle,
-        backgroundGlassIsColored: MenuBarAppearancePartialConfiguration.defaultConfiguration.backgroundGlassIsColored,
-        tintGlassIsColored: MenuBarAppearancePartialConfiguration.defaultConfiguration.tintGlassIsColored
-    )
+    static let defaultConfiguration = ThawBarAppearance(overridesMenuBar: false, cornerRoundness: 0, fillConfiguration: .defaultConfiguration)
 
     init(seededFrom resolved: ResolvedThawBarAppearance) {
-        self = .defaultConfiguration
-        overridesMenuBar = true
-        hasRoundedShape = resolved.hasRoundedShape
-        fillConfiguration = resolved.fillConfiguration
+        self.init(overridesMenuBar: true, cornerRoundness: resolved.cornerRoundness, fillConfiguration: resolved.fillConfiguration)
     }
 }
 
 nonisolated extension ThawBarAppearance: Codable {
     private enum CodingKeys: CodingKey {
         case overridesMenuBar
-        case hasRoundedShape
-        case hasShadow
-        case hasBorder
-        case borderColor
-        case borderWidth
-        case tintKind
-        case tintColor
-        case tintGradient
-        case tintOpacity
-        case backgroundKind
-        case backgroundColor
-        case backgroundGradient
-        case backgroundOpacity
-        case backgroundHasShadow
-        case backgroundHasBorder
-        case backgroundBorderColor
-        case backgroundBorderWidth
-        case backgroundGlassStyle
-        case tintGlassStyle
-        case backgroundGlassIsColored
-        case tintGlassIsColored
-        case backgroundUsesAccentColor
-        case tintUsesAccentColor
-        case backgroundGlassFollowsSystem
-        case tintGlassFollowsSystem
     }
 
+    /// The stored look is one flat dictionary: overridesMenuBar, the corner keys ThawBarCornerRoundness owns,
+    /// and the fill keys, which MenuBarAppearancePartialConfiguration reads with its own fallbacks.
     init(from decoder: any Decoder) throws {
         let stored = try decoder.container(keyedBy: CodingKeys.self)
-        let fallback = Self.defaultConfiguration
         try self.init(
-            overridesMenuBar: stored.decodeIfPresent(Bool.self, forKey: .overridesMenuBar) ?? fallback.overridesMenuBar,
-            hasRoundedShape: stored.decodeIfPresent(Bool.self, forKey: .hasRoundedShape) ?? fallback.hasRoundedShape,
-            hasShadow: stored.value(forKey: .hasShadow, or: fallback.hasShadow),
-            hasBorder: stored.value(forKey: .hasBorder, or: fallback.hasBorder),
-            borderColor: stored.color(forKey: .borderColor, or: fallback.borderColor),
-            borderWidth: stored.value(forKey: .borderWidth, or: fallback.borderWidth),
-            tintKind: stored.value(forKey: .tintKind, or: fallback.tintKind),
-            tintColor: stored.color(forKey: .tintColor, or: fallback.tintColor),
-            tintGradient: stored.value(forKey: .tintGradient, or: fallback.tintGradient),
-            tintOpacity: stored.value(forKey: .tintOpacity, or: fallback.tintOpacity),
-            backgroundKind: stored.value(forKey: .backgroundKind, or: fallback.backgroundKind),
-            backgroundColor: stored.color(forKey: .backgroundColor, or: fallback.backgroundColor),
-            backgroundGradient: stored.value(forKey: .backgroundGradient, or: fallback.backgroundGradient),
-            backgroundOpacity: stored.value(forKey: .backgroundOpacity, or: fallback.backgroundOpacity),
-            backgroundHasShadow: stored.value(forKey: .backgroundHasShadow, or: fallback.backgroundHasShadow),
-            backgroundHasBorder: stored.value(forKey: .backgroundHasBorder, or: fallback.backgroundHasBorder),
-            backgroundBorderColor: stored.color(forKey: .backgroundBorderColor, or: fallback.backgroundBorderColor),
-            backgroundBorderWidth: stored.value(forKey: .backgroundBorderWidth, or: fallback.backgroundBorderWidth),
-            backgroundGlassStyle: stored.value(forKey: .backgroundGlassStyle, or: fallback.backgroundGlassStyle),
-            tintGlassStyle: stored.value(forKey: .tintGlassStyle, or: fallback.tintGlassStyle),
-            backgroundGlassIsColored: stored.value(forKey: .backgroundGlassIsColored, or: fallback.backgroundGlassIsColored),
-            tintGlassIsColored: stored.value(forKey: .tintGlassIsColored, or: fallback.tintGlassIsColored),
-            backgroundUsesAccentColor: stored.value(forKey: .backgroundUsesAccentColor, or: fallback.backgroundUsesAccentColor),
-            tintUsesAccentColor: stored.value(forKey: .tintUsesAccentColor, or: fallback.tintUsesAccentColor),
-            backgroundGlassFollowsSystem: stored.value(forKey: .backgroundGlassFollowsSystem, or: fallback.backgroundGlassFollowsSystem),
-            tintGlassFollowsSystem: stored.value(forKey: .tintGlassFollowsSystem, or: fallback.tintGlassFollowsSystem)
+            overridesMenuBar: stored.decodeIfPresent(Bool.self, forKey: .overridesMenuBar) ?? Self.defaultConfiguration.overridesMenuBar,
+            cornerRoundness: ThawBarCornerRoundness.decode(from: decoder),
+            fillConfiguration: MenuBarAppearancePartialConfiguration(from: decoder)
         )
     }
 
     func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(overridesMenuBar, forKey: .overridesMenuBar)
-        try values.encode(hasRoundedShape, forKey: .hasRoundedShape)
-        try values.encode(hasShadow, forKey: .hasShadow)
-        try values.encode(hasBorder, forKey: .hasBorder)
-        try values.encode(borderColor, forKey: .borderColor)
-        try values.encode(borderWidth, forKey: .borderWidth)
-        try values.encode(tintKind, forKey: .tintKind)
-        try values.encode(tintColor, forKey: .tintColor)
-        try values.encode(tintGradient, forKey: .tintGradient)
-        try values.encode(tintOpacity, forKey: .tintOpacity)
-        try values.encode(backgroundKind, forKey: .backgroundKind)
-        try values.encode(backgroundColor, forKey: .backgroundColor)
-        try values.encode(backgroundGradient, forKey: .backgroundGradient)
-        try values.encode(backgroundOpacity, forKey: .backgroundOpacity)
-        try values.encode(backgroundHasShadow, forKey: .backgroundHasShadow)
-        try values.encode(backgroundHasBorder, forKey: .backgroundHasBorder)
-        try values.encode(backgroundBorderColor, forKey: .backgroundBorderColor)
-        try values.encode(backgroundBorderWidth, forKey: .backgroundBorderWidth)
-        try values.encode(backgroundGlassStyle, forKey: .backgroundGlassStyle)
-        try values.encode(tintGlassStyle, forKey: .tintGlassStyle)
-        try values.encode(backgroundGlassIsColored, forKey: .backgroundGlassIsColored)
-        try values.encode(tintGlassIsColored, forKey: .tintGlassIsColored)
-        try values.encode(backgroundUsesAccentColor, forKey: .backgroundUsesAccentColor)
-        try values.encode(tintUsesAccentColor, forKey: .tintUsesAccentColor)
-        try values.encode(backgroundGlassFollowsSystem, forKey: .backgroundGlassFollowsSystem)
-        try values.encode(tintGlassFollowsSystem, forKey: .tintGlassFollowsSystem)
+        try ThawBarCornerRoundness.encode(cornerRoundness, to: encoder)
+        try fill.encode(to: encoder, includesBorderStyle: false)
     }
 }

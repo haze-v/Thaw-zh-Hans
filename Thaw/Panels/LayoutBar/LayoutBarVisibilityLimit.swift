@@ -18,6 +18,9 @@ enum LayoutBarVisibilityLimit: Equatable {
     /// Native app hiding found no Control Center switch that governs the app,
     /// so its icon stays on the bar.
     case cannotHide
+    /// Native app hiding switched the app off and found it on again later, which it takes for the
+    /// person's choice in System Settings, so it leaves the icon on the bar until the next launch.
+    case leftAlone
 
     var explanation: String {
         switch self {
@@ -27,7 +30,19 @@ enum LayoutBarVisibilityLimit: Equatable {
             String(localized: "macOS takes pinned Control Center items like this one off the menu bar while other icons are hidden. It comes back when you show them.")
         case .cannotHide:
             String(localized: "macOS won't let \(Constants.displayName) switch this app off, so its icon stays on the bar.")
+        case .leftAlone:
+            String(localized: "This app was switched back on in System Settings after \(Constants.displayName) hid it, so its icon stays on the bar until \(Constants.displayName) restarts.")
         }
+    }
+
+    /// What native app hiding has found, which decides the limits on hiding an app.
+    struct NativeHiding {
+        /// Whether native app hiding is on.
+        let isActive: Bool
+        /// Apps it found no Control Center switch for.
+        let untrackedBundleIDs: Set<String>
+        /// Apps it switched off and later found on again.
+        let leftAloneBundleIDs: Set<String>
     }
 
     /// - Parameters:
@@ -40,18 +55,21 @@ enum LayoutBarVisibilityLimit: Equatable {
         section: MenuBarSectionName,
         ownerHasRegisteredBundle: Bool?,
         ownerBundleID: String,
-        nativeAppHidingActive: Bool,
+        nativeHiding: NativeHiding,
         hidesOtherIcons: Bool,
-        untrackedBundleIDs: Set<String>,
         isPinnedControlCenterModule: Bool = false
     ) -> Self? {
         if section == .visible {
             if isPinnedControlCenterModule {
-                return !nativeAppHidingActive && hidesOtherIcons ? .pinnedModuleCannotShow : nil
+                return !nativeHiding.isActive && hidesOtherIcons ? .pinnedModuleCannotShow : nil
             }
-            return !nativeAppHidingActive && hidesOtherIcons && ownerHasRegisteredBundle == false ? .cannotShow : nil
+            return !nativeHiding.isActive && hidesOtherIcons && ownerHasRegisteredBundle == false ? .cannotShow : nil
         }
-        return nativeAppHidingActive && untrackedBundleIDs.contains(ownerBundleID) ? .cannotHide : nil
+        guard nativeHiding.isActive else { return nil }
+        if nativeHiding.untrackedBundleIDs.contains(ownerBundleID) {
+            return .cannotHide
+        }
+        return nativeHiding.leftAloneBundleIDs.contains(ownerBundleID) ? .leftAlone : nil
     }
 
     @MainActor
@@ -62,9 +80,12 @@ enum LayoutBarVisibilityLimit: Equatable {
             section: section,
             ownerHasRegisteredBundle: owner.map { $0.bundleIdentifier != nil },
             ownerBundleID: owner?.bundleIdentifier ?? item.tag.namespace.description,
-            nativeAppHidingActive: menuBarManager.nativeAppHidingExperiment.isActive,
+            nativeHiding: NativeHiding(
+                isActive: menuBarManager.nativeAppHidingExperiment.isActive,
+                untrackedBundleIDs: menuBarManager.nativeUntrackedBundleIDs,
+                leftAloneBundleIDs: menuBarManager.nativeLeftAloneBundleIDs
+            ),
             hidesOtherIcons: menuBarManager.sectionController.sectionAssignment.values.contains { $0 != .visible },
-            untrackedBundleIDs: menuBarManager.nativeUntrackedBundleIDs,
             isPinnedControlCenterModule: item.tag.namespace.isMenuBarHostingNamespace
                 && SystemMenuBarModuleCatalog.pinnedModuleName(inTitle: item.tag.title) != nil
         )

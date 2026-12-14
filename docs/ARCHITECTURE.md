@@ -58,15 +58,22 @@ where new code goes instead.
 | Path | What it holds | Package dependencies |
 | --- | --- | --- |
 | `Thaw/` | The app: menu bar logic, settings, panels, input, permissions | Local libraries and external runtime/UI packages |
-| `packages/MenuBarModel/` | Menu bar items, sections, identity, move planning and the backend protocols | Nothing |
+| `packages/MenuBarModel/` | Menu bar items, sections, identity, move planning and the backend protocols. Also the single-instance rule and guard that Thaw and Punkto share | Nothing |
 | `packages/ThawLayout/` | The layout solver: saved section order, where new items go | `MenuBarModel` |
 | `packages/ThawCapture/` | Item image capture with ScreenCaptureKit, and the client for the capture service | `MenuBarModel`, `ThawConcurrency` |
 | `packages/ThawConcurrency/` | Timeouts and one-shot continuations | Nothing |
 | `packages/ThawAX/` | Accessibility reading: `ThawAXCore`, `ThawAXClient` and the `ThawAXHelper` process | No other package; client and helper use `ThawAXCore` |
+| `packages/ThawAXProvider/` | The menu bar walk over Accessibility: enumerating items with their owners, drawn-only recovery and the helper hookup. Thaw and Punkto both use it | `MenuBarModel`, `ThawAX`, `ThawConcurrency`, PlatformRuntimeKit |
+| `packages/ThawBar/` | The Thaw Bar, the panel that shows a section's items under the menu bar. The app that hosts it supplies the items, settings and look: Thaw's host is in `Thaw/Panels/ThawBar`, and Punkto uses it for the Punkto Bar | `MenuBarModel`, `ThawConcurrency`, ThawUI |
+| `packages/Punkto/` | Punkto, a minimal menu bar app released from this repository. Its code is in `Sources/PunktoApp`, which looks up its text in its own string catalog with `bundle: .module`. `App/Punkto.xcodeproj` bundles, signs and runs it, and holds the Shortcuts actions, because macOS reads their text from the app's catalog | `MenuBarModel`, `ThawAXProvider`, `PunktoEngine`, `ThawBar`, PlatformRuntimeKit, ThawUI, Sparkle |
+| `packages/PunktoEngine/` | Punkto's menu bar order engine: Thaw's engine files, linked from `Thaw/`, with Punkto's own stand-ins for the rest of the app. A change to a linked file changes both apps; see [VENDORED.md](../packages/PunktoEngine/VENDORED.md) | `MenuBarModel`, `ThawAXProvider`, `ThawAX`, `ThawConcurrency`, `ThawLayout`, `ThawCapture`, PlatformRuntimeKit |
 | `packages/ThawExtras/` | `ThawExtraHelper`, stand-ins for Apple items Thaw hides (Focus, AirDrop and others) | Nothing |
-| `ThawUI/` | Settings form and control components, with no knowledge of app state | CompactSlider |
-| `targets/ThawControls/` | Control Center controls that show hidden items or toggle Zen Mode | |
-| `packages/ThawCtl/` | A command-line tool that turns commands into `thaw://` URLs | |
+| `packages/ThawModuleKit/` | Script settings and profile switch events shared by Thaw and its modules | Nothing |
+| `packages/ThawAutomation/` | The Scripts module runs the user's scripts when Thaw switches profiles | `ThawModuleKit`, `ThawConcurrency`, `swift-subprocess` |
+| `packages/ThawTriggers/` | The Triggers module shows selected menu bar items while a chosen app is running | `ThawModuleKit` |
+| `packages/ThawWidgets/` | The Widgets module combines readings such as battery level and Wi-Fi signal in one menu bar icon | `MenuBarModel`, `ThawModuleKit`, ThawUI |
+| `targets/ThawControls/` | Control Center controls that show hidden items or toggle Zen Mode | Nothing |
+| `packages/ThawCtl/` | A command-line tool that turns commands into `thaw://` URLs | Nothing |
 | `targets/MenuBarCaptureService/` | The XPC service that hosts capture | `ThawCapture` |
 | `ThawTests/` | App-level Swift Testing tests; packages also have their own test targets | App and library modules |
 | `packages/Fuzzing/` | libFuzzer targets; currently the `thaw://` settings URI parser | |
@@ -78,8 +85,10 @@ The table lists package dependencies, not Apple frameworks or every Xcode
 target relationship. `Package.swift` files and the Xcode project are the source
 of truth for the build graph.
 
-Local packages do not depend on the app. `ThawLayout` and `ThawCapture` depend
-on other local packages; `ThawUI` uses the external CompactSlider package.
+Local packages do not depend on the app, except `PunktoEngine`, which compiles
+engine files linked from `Thaw/`. `ThawLayout` and `ThawCapture` depend
+on other local packages. The controls, settings pages and onboarding pieces shared
+with Floe come from [ThawUI](https://github.com/thaw-app/ThawUI), pinned to a tag.
 Keep app state out of packages. `ThawAX` and `ThawExtras` have no external
 package dependencies. Helper packaging and library search paths matter:
 `ThawAX` declares a static core product and an Xcode helper rpath in its
@@ -87,9 +96,9 @@ package dependencies. Helper packaging and library search paths matter:
 
 Outside packages are declared with Swift Package Manager and locked in
 `Thaw.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`:
-PlatformRuntimeKit (as the prebuilt `thaw-app/prk-bin`), Sparkle,
-CompactSlider, Ifrit, swift-algorithms, swift-async-algorithms and
-swift-subprocess.
+PlatformRuntimeKit (as the prebuilt `thaw-app/prk-bin`), Sparkle, Ifrit,
+ThawUI, swift-algorithms, swift-async-algorithms and swift-subprocess.
+CompactSlider is locked there too, as a dependency of ThawUI.
 
 ### Inside `Thaw/`
 
@@ -100,7 +109,7 @@ swift-subprocess.
 | `MenuBar/` | Sections, the control items, appearance and backdrop, and the backends |
 | `Environment/` | Reacting to display, Space and arrangement changes |
 | `Input/` | Mouse and keyboard events, and hotkeys |
-| `Panels/` | Search, the Thaw Bar, the Layout editor, the swap bar and other floating panels |
+| `Panels/` | Search, Thaw's host for the Thaw Bar (the bar is in `packages/ThawBar`), the Layout editor, the swap bar and other floating panels |
 | `Settings/` | The settings model, profiles, the panes and settings search |
 | `System/` | Permissions, updates, `thaw://` handling, script hooks and other system glue |
 | `RecordingWatch/` | Noticing when the camera, microphone or screen recording is in use |
@@ -115,7 +124,7 @@ swift-subprocess.
 | Saved order and move planning | [`ThawLayout`](../packages/ThawLayout/Sources/ThawLayout), [`LayoutMoveSequencePlanner`](../packages/MenuBarModel/Sources/MenuBarModel/LayoutMoveSequencePlanner.swift) |
 | Layout writes and automatic repair | [`RepairOrchestrator`](../Thaw/Items/Manager/RepairOrchestrator.swift), [`MenuBarPositionStoreProvider`](../Thaw/MenuBar/Backends/MenuBarPositionStoreProvider.swift) |
 | Hide, reveal and section policy | [`MenuBarManager`](../Thaw/MenuBar/MenuBarManager.swift), [`RuntimeSectionContextAdapter`](../Thaw/MenuBar/RuntimeSectionContextAdapter.swift) |
-| Item images | [`Items/Capture`](../Thaw/Items/Capture), [`ThawCapture`](../packages/ThawCapture), [`MenuBarCaptureService`](../MenuBarCaptureService) |
+| Item images | [`Items/Capture`](../Thaw/Items/Capture), [`ThawCapture`](../packages/ThawCapture), [`MenuBarCaptureService`](../targets/MenuBarCaptureService) |
 | Display and Space changes | [`Environment`](../Thaw/Environment) |
 | Settings and profiles | [`Settings/Models`](../Thaw/Settings/Models), [`Defaults`](../Thaw/System/Defaults.swift) |
 | Automation and sender authorization | [`SettingsURIParser`](../Thaw/System/SettingsURIParser.swift), [`SettingsURIHandler`](../Thaw/System/SettingsURIHandler.swift), [`SettingsURISender`](../Thaw/System/SettingsURISender.swift) |
@@ -131,7 +140,7 @@ in-process services.
 | `ThawAXHelper` | Standard input/output pipes through `ThawAXClient` | Accessibility observations |
 | `MenuBarCaptureService` | XPC | Image capture in a recyclable process |
 | `ThawExtraHelper` | Launched as separate stand-in apps | Apple-item replacements with separate owning bundles |
-| Settings child process | Standard input/output pipes | Optional `SettingsInOwnProcess` mode; exits when its last window closes |
+| Settings child process | Standard input/output pipes | On by default (`SettingsInOwnProcess`); exits when its last window closes |
 | `ThawControls` | Darwin notifications for commands, App Group snapshot for state | Control Center controls |
 | `ThawCtl` | `thaw://` URLs | Command-line entry into app automation |
 
@@ -149,6 +158,30 @@ The reduced-permission mode and the optional settings child process have
 separate startup paths; don't start the full menu bar stack in either just to
 obtain a dependency.
 
+### The settings process
+
+Settings runs as `Thaw --settings <pane>`: the same executable and bundle,
+started by the app with pipes for its standard input and output. It builds an
+`AppState` but never launches it, so whatever a page needs from the running menu
+bar goes through the app:
+
+- Preferences are written in the settings process. Both processes share the
+  defaults domain, and a change sends `.settingsChanged` so the other side reads
+  its settings again.
+- Live state, such as items, profiles and presentation, comes from the app as
+  statuses. Actions go to the app as the page's commands and requests, from a
+  fixed list per page. Only the app reads the screen; it writes item pictures to
+  a file the settings process reads.
+- Every manager `AppState` creates also exists in the settings process. Keep
+  initializers free of work that only makes sense in the running app.
+- A side doesn't echo back the defaults it writes while reading the other's
+  change: `SettingsLinkEndpoint` ignores changes made during that reload. A page
+  that writes defaults later, from its own task or queue, sends a
+  `.settingsChanged` the other side reads again. That's harmless while reading
+  settings is idempotent, so keep it that way.
+- macOS delivers `thaw://` links to the app even while Settings is in front, so
+  the settings process registers no handler for them.
+
 ### How Thaw works with macOS 27's menu bar
 
 On macOS 27 the menu bar is drawn by Apple's MenuBarAgent, and items have no
@@ -162,8 +195,8 @@ windows of their own to move. Thaw works with it in four ways.
 - Order: macOS keeps the menu bar's order in one file. With Menu Bar Layout
   Access, the user picks that file and Thaw writes positions into it, so items
   move without the pointer moving. Writes go through a permit
-  (`Thaw/MenuBar/Backends`). Where a write can't place an item, Thaw falls back
-  to a synthetic ⌘-drag.
+  (`Thaw/MenuBar/Backends`). Where a write can't place an item, Thaw leaves
+  the item where it is and tries again later.
 - Reading: `ThawAXHelper` reads the menu bar through Accessibility in its
   own process and answers the app over a pipe. MenuBarAgent's own window lists
   every visible item with the process that owns it (`MenuBarAgentWindow.swift`
@@ -206,6 +239,15 @@ frame or a failure. The helper exits after 1,800 successful captures or when
 the last client session closes, and a watchdog exits it when one capture
 outlives its budget; XPC relaunches it on the next call. The dictionary leak is
 separate from the Core Animation fence-port leak tracked as issue #933.
+
+Thaw and the capture helper each check the process on the other end. A
+build signed with a team requires the peer to have the same team and the
+bundled peer's signing identifier. A build without a team, such as an
+ad-hoc local build, requires the code-directory hash of the executable in
+the bundled peer. When neither check can be built from the signature,
+neither side opens the link. Window composites then fall back to capturing
+in the app, while the menu bar strip, hosting window and owner-bar captures
+return no image.
 
 Backdrop composites also run in this helper, even when the legacy
 `CaptureViaXPCService` flag is off. They borrow a one-shot capture ticket so

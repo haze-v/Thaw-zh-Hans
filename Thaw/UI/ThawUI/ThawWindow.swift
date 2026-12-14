@@ -6,6 +6,7 @@
 //  Licensed under the GNU GPLv3
 
 import SwiftUI
+import ThawUI
 
 // MARK: - ThawWindow
 
@@ -68,7 +69,6 @@ private struct ThawWindowContent<Content: View>: View {
         ZStack {
             if appState.isWindowOpen(id) {
                 content()
-                    .modifier(AppUIZoomModifier())
                     // Glass buttons are capsules, as in macOS's own glass windows.
                     .buttonBorderShape(.capsule)
             }

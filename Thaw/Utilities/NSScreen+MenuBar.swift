@@ -8,6 +8,7 @@
 import MenuBarModel
 import os.lock
 import SwiftUI
+import ThawAXProvider
 
 extension NSScreen {
     private static nonisolated let diagLog = DiagLog(category: "NSScreen")
@@ -23,6 +24,17 @@ extension NSScreen {
             return nil
         }
         return screen(for: activeDisplayID)
+    }
+
+    /// The screen whose menu bar is active, else the main screen: where hover, scroll and tooltips act,
+    /// so nothing reveals on an inactive bar where clicks would do nothing.
+    static var activeMenuBarScreenOrMain: NSScreen? {
+        screenWithActiveMenuBar ?? main
+    }
+
+    /// The screen the pointer is over, else the main screen: where a click or a panel opened by one lands.
+    static var screenWithMouseOrMain: NSScreen? {
+        screenWithMouse ?? main
     }
 
     /// The connected screen for a display, or nil when it is not connected.
@@ -204,10 +216,20 @@ extension NSScreen {
             Self.diagLog.debug("getMenuBarHeightEstimate: display=\(id) cacheHit=\(Double(cached))")
             return cached
         }
-        // Notched bars are about 37 pt; others use the status bar thickness.
-        let fallback = hasNotch ? 37.0 : NSStatusBar.system.thickness
+        let fallback = menuBarHeightFallback
         Self.diagLog.notice("getMenuBarHeightEstimate: display=\(displayID) FALLBACK hasNotch=\(hasNotch) fallback=\(Double(fallback))")
         return fallback
+    }
+
+    /// The height to assume before the bar can be measured: a notched bar is as tall as the
+    /// notch, any other the status bar's thickness.
+    var menuBarHeightFallback: CGFloat {
+        Self.menuBarHeightFallback(notchHeight: hasNotch ? safeAreaInsets.top : nil)
+    }
+
+    static func menuBarHeightFallback(notchHeight: CGFloat?, thickness: CGFloat = NSStatusBar.system.thickness) -> CGFloat {
+        guard let notchHeight, notchHeight > 0 else { return thickness }
+        return notchHeight
     }
 
     /// False while the bar is auto-hidden behind a fullscreen app.
@@ -238,14 +260,14 @@ extension NSScreen {
         }
 
         let generation = NSScreen.displayCache.withLock { $0.generation }
-        let result = computeApplicationMenuFrame()
+        let result = computeApplicationMenuFrame(bypassCache: bypassCache)
         if !bypassCache, let result {
             NSScreen.displayCache.withLock { $0.storeMenuFrame(result, for: id, generation: generation) }
         }
         return result
     }
 
-    private func computeApplicationMenuFrame() -> CGRect? {
+    private func computeApplicationMenuFrame(bypassCache: Bool) -> CGRect? {
         // Treat the degenerate no-main-screen case like the main screen.
         let isMainScreen = NSScreen.main.map { self == $0 } ?? true
 
@@ -257,7 +279,7 @@ extension NSScreen {
 
         // AX often reports nothing for secondary screens; borrow the main
         // screen's menu width.
-        guard !isMainScreen, let mainFrame = NSScreen.main?.getApplicationMenuFrame() else {
+        guard !isMainScreen, let mainFrame = NSScreen.main?.getApplicationMenuFrame(bypassCache: bypassCache) else {
             return nil
         }
         return CGRect(x: frame.minX, y: mainFrame.minY, width: mainFrame.width, height: mainFrame.height)

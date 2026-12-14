@@ -17,6 +17,11 @@ enum ExtraRole: String, CaseIterable {
     case nowPlaying = "nowplaying"
     case userSwitcher = "user"
     case textInput = "textinput"
+    /// Not an Apple extra: names the active Space, which macOS doesn't show.
+    case space
+    case wiFi = "wifi"
+    case bluetooth
+    case sound
     /// Stand-ins for third-party items macOS won't draw. Thaw hands each slot
     /// the item's icon and name, and does the click itself.
     case slot1, slot2, slot3, slot4, slot5, slot6
@@ -49,6 +54,10 @@ enum ExtraRole: String, CaseIterable {
         case .nowPlaying: "Thaw.Extra.NowPlaying"
         case .userSwitcher: "Thaw.Extra.UserSwitcher"
         case .textInput: "Thaw.Extra.TextInput"
+        case .space: "Thaw.Extra.Space"
+        case .wiFi: "Thaw.Extra.WiFi"
+        case .bluetooth: "Thaw.Extra.Bluetooth"
+        case .sound: "Thaw.Extra.Sound"
         case .slot1: "Thaw.Extra.Slot1"
         case .slot2: "Thaw.Extra.Slot2"
         case .slot3: "Thaw.Extra.Slot3"
@@ -67,6 +76,10 @@ enum ExtraRole: String, CaseIterable {
         case .nowPlaying: String(localized: "Now Playing")
         case .userSwitcher: String(localized: "Fast User Switching")
         case .textInput: String(localized: "Input Menu")
+        case .space: String(localized: "Space")
+        case .wiFi: String(localized: "Wi-Fi")
+        case .bluetooth: String(localized: "Bluetooth")
+        case .sound: String(localized: "Sound")
         case .slot1, .slot2, .slot3, .slot4, .slot5, .slot6: String(localized: "Stand-in")
         }
     }

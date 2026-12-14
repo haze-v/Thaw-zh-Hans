@@ -6,6 +6,7 @@
 //  Licensed under the GNU GPLv3
 
 import SwiftUI
+import ThawUI
 
 /// 在关于页检查上游版本，提醒用户保留汉化改动并合并更新。
 struct UpstreamReleaseStatusView: View {

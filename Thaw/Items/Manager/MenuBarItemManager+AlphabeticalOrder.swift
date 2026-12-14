@@ -59,12 +59,11 @@ enum MenuBarItemAlphabeticalOrder {
 
 extension MenuBarItemManager {
     func sortItems(in section: MenuBarSection.Name, direction: MenuBarItemSortDirection) {
-        guard let appState else { return }
-        let controller = appState.menuBarManager.sectionController
+        guard let appState, let controller = sectionController else { return }
         let items = MenuBarBackendProvider.current.rebucket(
             itemCache,
             hider: controller,
-            allowsAlwaysHidden: appState.settings.advanced.enableAlwaysHiddenSection
+            allowsAlwaysHidden: appState.settings.layout.enableAlwaysHiddenSection
         ).managedItems(for: section)
         let sorted = MenuBarItemAlphabeticalOrder.sorted(
             items,

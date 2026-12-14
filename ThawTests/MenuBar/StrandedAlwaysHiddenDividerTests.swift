@@ -178,7 +178,7 @@ struct StrandedAlwaysHiddenDividerStoreTests {
 
     @Test("The display-name row the bar sorts by moves left of the Hidden section")
     func reseatsTheRowTheBarReads() {
-        let fake = FakeStore(positions: positions, resolved: resolved)
+        let fake = TablePositionStore(positions: positions, resolveKey: { [resolved] item, _ in resolved[item.uniqueIdentifier] })
 
         let reseated = reseat(alwaysHidden, in: fake)
 
@@ -197,7 +197,7 @@ struct StrandedAlwaysHiddenDividerStoreTests {
 
     @Test("With Always Hidden off, nothing is written")
     func alwaysHiddenOff() {
-        let fake = FakeStore(positions: positions, resolved: resolved)
+        let fake = TablePositionStore(positions: positions, resolveKey: { [resolved] item, _ in resolved[item.uniqueIdentifier] })
 
         let reseated = reseat(nil, in: fake)
 
@@ -205,7 +205,7 @@ struct StrandedAlwaysHiddenDividerStoreTests {
         #expect(fake.writes.isEmpty)
     }
 
-    private func reseat(_ divider: MenuBarItem?, in fake: FakeStore) -> [String] {
+    private func reseat(_ divider: MenuBarItem?, in fake: TablePositionStore) -> [String] {
         StrandedAlwaysHiddenDivider.reseat(
             divider,
             rightOf: [],
@@ -218,98 +218,10 @@ struct StrandedAlwaysHiddenDividerStoreTests {
     }
 
     private static func control(_ tag: MenuBarItemTag, windowID: CGWindowID, x: CGFloat) -> MenuBarItem {
-        MenuBarItem(
-            tag: tag,
-            windowID: windowID,
-            ownerPID: 100,
-            sourcePID: 100,
-            bounds: CGRect(x: x, y: 0, width: 2, height: 24),
-            title: tag.title,
-            isOnScreen: true
-        )
+        ItemsFixture.item(tag.title, tag: tag, x: x, width: 2, windowID: windowID, sourcePID: 100)
     }
 
     private static func member(_ bundleID: String, _ title: String, windowID: CGWindowID, x: CGFloat) -> MenuBarItem {
-        MenuBarItem(
-            tag: MenuBarItemTag(namespace: .string(bundleID), title: title, instanceIndex: 0),
-            windowID: windowID,
-            ownerPID: 200,
-            sourcePID: 200,
-            bounds: CGRect(x: x, y: 0, width: 24, height: 24),
-            title: title,
-            isOnScreen: true
-        )
+        ItemsFixture.item(title, bundle: bundleID, x: x, windowID: windowID, ownerPID: 200)
     }
-}
-
-/// A table that resolves items through a fixed map and records every write.
-@MainActor
-private final class FakeStore: MenuBarPositionStoring {
-    private var positions: [String: Int]
-    private let resolved: [String: String]
-    private(set) var writes: [[String: Int]] = []
-
-    init(positions: [String: Int], resolved: [String: String]) {
-        self.positions = positions
-        self.resolved = resolved
-    }
-
-    func readPositions() -> [String: Int] {
-        positions
-    }
-
-    func currentPositions() -> [String: Int] {
-        positions
-    }
-
-    func writePositions(_ positions: [String: Int]) {
-        self.positions = positions
-        writes.append(positions)
-    }
-
-    func resolveKey(
-        for item: MenuBarItem, existingKeys _: [String], positions _: [String: Int], liveItems _: [MenuBarItem]
-    ) -> String? {
-        resolved[item.uniqueIdentifier]
-    }
-
-    func parseStatusKey(_: String) -> PositionStatusKey? {
-        nil
-    }
-
-    func isParkedWeight(_: Int) -> Bool {
-        false
-    }
-
-    func isProvenAbsent(_: String) -> Bool {
-        false
-    }
-
-    func move(
-        item _: MenuBarItem, to _: MoveDestination, liveItems _: [MenuBarItem], experimentalSystemItemHiding _: Bool
-    ) -> Bool {
-        false
-    }
-
-    func applyOrder(desiredOrder _: [String], liveItems _: [MenuBarItem], experimentalSystemItemHiding _: Bool) -> [String] {
-        []
-    }
-
-    func respaceOrder(desiredOrder _: [String], liveItems _: [MenuBarItem], experimentalSystemItemHiding _: Bool) -> [String] {
-        []
-    }
-
-    func breakTiedSiblingWeights(liveItems _: [MenuBarItem]) -> [String] {
-        []
-    }
-
-    func applyControlItemOrder(desiredOrder _: [MenuBarItem], opaqueVisibleKeys _: [String], liveItems _: [MenuBarItem]) -> [String] {
-        []
-    }
-
-    func recordAbsenceEvidence(seen _: Set<String>, blank _: Set<String>) -> Set<String> {
-        []
-    }
-
-    func resetAbsenceEvidence() {}
 }

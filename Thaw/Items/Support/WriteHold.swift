@@ -15,10 +15,16 @@ nonisolated enum WriteHold {
         case userDragging
         case profileApplying
         case membershipReadPending
-        /// The layout publication is forbidden, so reads would show an old bar.
+        /// A move or authored edit is writing the bar right now, so a read would catch it mid-change.
         case layoutPublicationStale
         case sectionRevealed
         case revealTransitionActive
+        /// macOS moved the bar to a display the cache has not followed yet,
+        /// so frames read now mix two bars.
+        case barOnUncachedDisplay
+        /// The cache came from a read that ran out of time or was filled in
+        /// from older items, so it can be missing items that are on the bar.
+        case barReadIncomplete
     }
 
     /// Which checks hold at one point in time, built by the calling pass.
@@ -32,6 +38,8 @@ nonisolated enum WriteHold {
         var layoutPublicationStale = false
         var sectionRevealed = false
         var revealTransitionActive = false
+        var barOnUncachedDisplay = false
+        var barReadIncomplete = false
 
         /// Each condition paired with the check named after it.
         private var conditions: [(holds: Bool, check: Check)] {
@@ -45,6 +53,8 @@ nonisolated enum WriteHold {
                 (layoutPublicationStale, .layoutPublicationStale),
                 (sectionRevealed, .sectionRevealed),
                 (revealTransitionActive, .revealTransitionActive),
+                (barOnUncachedDisplay, .barOnUncachedDisplay),
+                (barReadIncomplete, .barReadIncomplete),
             ]
         }
 
@@ -71,5 +81,33 @@ nonisolated enum StructuralNormalizationHolds {
         .layoutPublicationStale,
         .sectionRevealed,
         .revealTransitionActive,
+        .barOnUncachedDisplay,
+        .barReadIncomplete,
     ]
+
+    /// Checked once the pass has the repair lane, where a hold ends it instead of rearming. The pass
+    /// drops its task after the debounce, so a settling period that starts during its waits cannot cancel it.
+    static let endingAfterAdmission: [WriteHold.Check] = [
+        .userDragging,
+        .membershipReadPending,
+        .startupSettling,
+        .circuitBreakerOpen,
+    ]
+
+    /// The line logged when the pass defers on this check, or nil for a check it defers on quietly.
+    static func deferralNote(for check: WriteHold.Check) -> String? {
+        check == .barReadIncomplete ? "structural normalization: the last bar read was incomplete; deferring" : nil
+    }
+
+    static func logDeferral(on check: WriteHold.Check) {
+        if let note = deferralNote(for: check) {
+            MenuBarItemManager.diagLog.debug("\(note)")
+        }
+    }
+
+    /// Whether a deferred pass needs a fresh full read before its retry: the bar moved to a display the
+    /// cache hasn't followed, or the last read was incomplete. Nothing else asks for a read in either case.
+    static func needsFreshRead(_ situation: WriteHold.Situation) -> Bool {
+        situation.barOnUncachedDisplay || situation.barReadIncomplete
+    }
 }

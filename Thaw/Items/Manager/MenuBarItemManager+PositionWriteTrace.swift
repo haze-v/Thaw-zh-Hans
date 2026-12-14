@@ -51,7 +51,7 @@ struct PositionWriteTrace {
 
 extension MenuBarItemManager {
     func tracePositionWrite(context: String, items: [MenuBarItem], desiredOrder: [String]) -> PositionWriteTrace? {
-        let controller = appState?.menuBarManager.sectionController
+        let controller = sectionController
         return PositionWriteTrace(
             context: context,
             items: items,
@@ -61,7 +61,7 @@ extension MenuBarItemManager {
                     "\(item.uniqueIdentifier)=\(controller?.authoredSection(for: item.uniqueIdentifier).rawValue ?? "unknown")"
                 }
                 return "revealed=\(controller?.revealedSection?.rawValue ?? "none"); " +
-                    "transition=\(appState?.menuBarManager.isRevealHideTransitionActive ?? false); " +
+                    "transition=\(barSettling.isRevealTransitionActive); " +
                     "cancelled=\(Task.isCancelled); sections=\(sections)"
             }()
         )

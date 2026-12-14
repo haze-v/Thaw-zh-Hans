@@ -7,27 +7,27 @@
 
 import Foundation
 import SwiftUI
+import ThawUI
 
 /// Typed access to the app's UserDefaults domain.
 ///
 /// Forwards to store with a typed Key, so each settings name is spelled once.
 /// Missing values, coercion and thread safety are UserDefaults' own.
 nonisolated enum Defaults {
-    /// The store every accessor below reads and writes.
+    /// The store every accessor below reads and writes, and MenuBarEngineDefaults follows.
     ///
-    /// Only tests assign this, pointing at a scratch suite, since per-key
-    /// restore cannot protect the real domain under parallel tests. The
-    /// unchecked annotation covers only that test-setup reassignment.
+    /// Tests and Xcode previews assign this, pointing at a scratch suite, since
+    /// per-key restore cannot protect the real domain under parallel tests. The
+    /// unchecked annotation covers that setup reassignment.
     static nonisolated(unsafe) var store: UserDefaults = .standard {
         didSet {
-            // A scratch suite starts with no registered defaults, so re-register
-            // whenever the facade is pointed somewhere new.
+            MenuBarEngineDefaults.store = store
+            // A scratch suite starts with no registered defaults, so re-register whenever the facade moves.
             registerDefaults()
         }
     }
 
-    /// Returns a dictionary containing the keys and values for
-    /// the defaults meant to be seen by all applications.
+    /// The keys and values of the defaults meant to be seen by all applications.
     static var globalDomain: [String: Any] {
         _ = registered
         return store.persistentDomain(forName: UserDefaults.globalDomain) ?? [:]
@@ -93,16 +93,14 @@ nonisolated enum Defaults {
         store.removeObject(forKey: key.rawValue)
     }
 
-    /// Retrieves the value for the given key, and, if it is
-    /// present, assigns it to the given inout parameter.
+    /// Assigns the value stored for key to value, when there is one.
     static func ifPresent<Value>(key: Key, assign value: inout Value) {
         if let found = object(forKey: key) as? Value {
             value = found
         }
     }
 
-    /// Retrieves the value for the given key, and, if it is
-    /// present, performs the given closure.
+    /// Passes the value stored for key to body, when there is one.
     static func ifPresent<Value>(key: Key, body: (Value) throws -> Void) rethrows {
         if let found = object(forKey: key) as? Value {
             try body(found)
@@ -111,24 +109,24 @@ nonisolated enum Defaults {
 
     /// The documented defaults that are plist values, keyed for registration.
     ///
-    /// Values UserDefaults cannot hold are omitted; their readers fall back to
-    /// DefaultValue. Computed because Any is not Sendable.
+    /// Values UserDefaults cannot hold are omitted; their readers fall back to DefaultValue. Computed because Any is not Sendable.
     private static var defaultRegistrationValues: [Key: Any] {
         [
             // General Settings
             .showThawIcon: DefaultValue.showThawIcon,
+            .showDockIconWithSettings: DefaultValue.showDockIconWithSettings,
             .customThawIconIsTemplate: DefaultValue.customThawIconIsTemplate,
             .simpleMode: DefaultValue.simpleMode,
             .showSettingDescriptions: DefaultValue.showSettingDescriptions,
-            .blackSettingsBackground: DefaultValue.blackSettingsBackground,
+            // .settingsAppearance: unregistered, so its first read can tell it is unset and migrate.
             .simpleModeShowsPreview: DefaultValue.simpleModeShowsPreview,
             .lockThawBarPosition: DefaultValue.lockThawBarPosition,
-            .openHiddenItemsInMenuBar: DefaultValue.openHiddenItemsInMenuBar,
+            .useThawBarOnNotchOverflow: DefaultValue.useThawBarOnNotchOverflow,
             .roundScreenCorners: DefaultValue.roundScreenCorners,
+            .showLookOnBuiltInDisplayOnly: DefaultValue.showLookOnBuiltInDisplayOnly,
             .screenCornerRadius: DefaultValue.screenCornerRadius,
             .useThawBar: DefaultValue.useThawBar,
             .useThawBarOnlyOnNotchedDisplay: DefaultValue.useThawBarOnlyOnNotchedDisplay,
-            .useNativeAlwaysHide: DefaultValue.useNativeAlwaysHide,
             .thawBarLocation: DefaultValue.thawBarLocation.rawValue,
             .thawBarLocationOnHotkey: DefaultValue.thawBarLocationOnHotkey,
             .showOnClick: DefaultValue.showOnClick,
@@ -161,10 +159,13 @@ nonisolated enum Defaults {
             // .enableSwapBar
             // Not registered: the legacy-key migration runs only while this
             // is unset, and unset already reads as false.
-            .enableControlItemPanel: DefaultValue.enableControlItemPanel,
             .swapOnThawIconClick: DefaultValue.swapOnThawIconClick,
+            .searchOnThawIconClick: DefaultValue.searchOnThawIconClick,
+            .showAlwaysHiddenOnIconDoubleClick: DefaultValue.showAlwaysHiddenOnIconDoubleClick,
             .swapActive: DefaultValue.swapActive,
             .fetchReleaseNotes: DefaultValue.fetchReleaseNotes,
+            .showReleaseNotesAfterUpdate: DefaultValue.showReleaseNotesAfterUpdate,
+            .showSpaceIndicator: DefaultValue.showSpaceIndicator,
             .enableRecordingWatch: DefaultValue.enableRecordingWatch,
             .enableNativeAppHiding: DefaultValue.enableNativeAppHiding,
             .enableModuleStandIns: DefaultValue.enableModuleStandIns,
@@ -180,6 +181,7 @@ nonisolated enum Defaults {
 
             // Search
             .rememberSearchQuery: DefaultValue.rememberSearchQuery,
+            .showSearchShortcutBar: DefaultValue.showSearchShortcutBar,
             .menuBarSearchPresentation: DefaultValue.menuBarSearchPresentation.rawValue,
 
             // Display Settings
@@ -191,9 +193,8 @@ nonisolated enum Defaults {
 
             // Event Delivery
             .axMessagingTimeout: DefaultValue.axMessagingTimeout,
-            .useLCSSectionOrderPlanner: DefaultValue.useLCSSectionOrderPlanner,
             .inputPauseThresholdMs: DefaultValue.inputPauseThresholdMs,
-            .useReorderLayoutEditor: DefaultValue.useReorderLayoutEditor,
+            .settingsInOwnProcess: DefaultValue.settingsInOwnProcess,
         ]
     }
 
@@ -216,147 +217,19 @@ nonisolated enum Defaults {
 }
 
 extension Defaults {
-    nonisolated enum DefaultValue {
-        // MARK: General Settings
-
-        static let showThawIcon = true
-        static let thawIcon = ControlItemImageSet.defaultThawIcon
-        static let customThawIconIsTemplate = false
-        static let simpleMode = false
-        static let showSettingDescriptions = true
-        static let blackSettingsBackground = false
-        static let simpleModeShowsPreview = true
-        static let lockThawBarPosition = true
-        static let openHiddenItemsInMenuBar = false
-        static let roundScreenCorners = false
-        static let screenCornerRadius = 10.0
-        static let useThawBar = false
-        static let useThawBarOnlyOnNotchedDisplay = false
-
-        /// Native Always-Hidden: writes NSStatusItem VisibleCC <label> = false
-        /// into the owning app's domain so the host stops publishing the item.
-        /// Touches other apps' domains, so off until validated. Default: false.
-        static let useNativeAlwaysHide = false
-        static let thawBarLocation: ThawBarLocation = .dynamic
-        static let thawBarLocationOnHotkey = false
-        static let showOnClick = true
-        static let showOnHover = false
-        static let showOnScroll = true
-        static let autoRehide = true
-        static let rehideStrategy: RehideStrategy = .smart
-        static let rehideInterval: TimeInterval = 15
-
-        // MARK: Advanced Settings
-
-        static let enableAlwaysHiddenSection = false
-        static let showAllSectionsOnUserDrag = true
-        static let newItemsSection = "hidden"
-        static let sectionDividerStyle: SectionDividerStyle = .noDivider
-        static let customSectionDividerIsTemplate = true
-        static let hideApplicationMenus = true
-        static let enableSecondaryContextMenu = true
-        static let showOnHoverDelay: TimeInterval = 0.2
-        static let tempShowInterval: TimeInterval = 15
-        static let tooltipDelay: TimeInterval = 0.5
-        static let showMenuBarTooltips = false
-        static let iconRefreshInterval: TimeInterval = 0.25
-        /// Minimum seconds between two alert reveals of the same item.
-        static let autoZenWhileSharingScreen = false
-        #if DEBUG
-            static let enableDiagnosticLogging = true
-        #else
-            static let enableDiagnosticLogging = false
-        #endif
-        static let enableMenuBarItemOverflow = false
-        static let menuBarArrangementMode = MenuBarArrangementMode.automatic
-        static let enableExperimentalOverflowPrevention = false
-        static let alwaysUseAppIconForMenuBarItems = false
-        static let enableMenuBarItemDescenders = false
-        static let enableSwapBar = false
-        static let swapOnThawIconClick = false
-        static let enableControlItemPanel = false
-        static let swapActive = false
-        static let fetchReleaseNotes = true
-        static let enableRecordingWatch = false
-        static let enableNativeAppHiding = false
-        /// Stand-ins for Apple menu extras Thaw removes while they sit in a
-        /// hidden section. Each is off by default and independent of the others.
-        static let enableModuleStandIns = false
-        /// The Control Center modules left as Apple's own while the others are
-        /// replaced, by stand-in raw value. Empty replaces all four.
-        static let skippedModuleStandIns: [String] = []
-        static let enableTimeMachineTakeover = false
-        static let enableTimerTakeover = false
-        static let enableTextInputTakeover = false
-        static let zenModeWhileRecording = false
-        /// Where the recording watch's announcements appear: the storage key
-        /// of a RecordingWatchScreen, parsed back on load.
-        static let recordingWatchScreen = RecordingWatchScreen.screenWithPointer
-        /// Where along the top of that display they appear.
-        static let recordingWatchPlacement = ThawHUDPlacement.center
-        static let enableDesktopMenuHiding = false
-        static let menuBarOrderFulfillmentTimeout: TimeInterval = 3
-        /// Route screen capture through the MenuBarCaptureService helper, so a
-        /// leaking or wedged capture is retired with the helper, not the app.
-        /// On unless a user turned it off.
-        static let captureViaXPCService = true
-        /// Route the ambient menu bar walk and the pointer-path reads and
-        /// presses through the bundled AX helper, so a hung app blocks the
-        /// helper instead of Thaw. On unless a user turned it off.
-        static let axEnumerationViaSubprocess = true
-
-        // MARK: Search
-
-        static let rememberSearchQuery = false
-        /// How the menu bar search panel opens. Stored as the case's raw
-        /// value; the default is the behavior the panel shipped with.
-        static let menuBarSearchPresentation = SearchPresentation.inspector
-
-        // MARK: Hotkeys Settings
-
-        static let hotkeys: [String: Data]? = nil
-
-        // MARK: Appearance Settings
-
-        static let menuBarAppearanceConfigurationV2 = MenuBarAppearanceConfigurationV2.defaultConfiguration
-
-        // MARK: Display Settings
-
-        static let displayThawBarConfigurations: [String: DisplayThawBarConfiguration] = [:]
-        static let globalDisplayConfiguration: DisplayThawBarConfiguration = .defaultConfiguration
-        static let confirmSpacingRelaunch = true
-        static let unconfirmedSpacingProfileScope: SpacingProfileSaveScope = .activeProfile
-        static let spacingApplyMode: SpacingApplyMode = .relaunchApps
-        static let showEveryItemOnWideDisplays = false
-        static let wideDisplayMinimumWidth: Double = 2560
-
-        // MARK: Event Delivery
-
-        static let axMessagingTimeout = 1.0
-
-        /// On by default: plan section-order drags with the LCS planner, one
-        /// move per misplaced item, instead of the pairwise walk.
-        static let useLCSSectionOrderPlanner = true
-
-        /// Input-idle window (ms) before a synthetic move warps the cursor, so
-        /// it never lands between the user's own movements. Default: 50.
-        static let inputPauseThresholdMs = 50
-
-        /// Edit Layout opens the SwiftUI reorder editor, in its own window, in place of the Layout pane pop-out. Default: false.
-        static let useReorderLayoutEditor = false
-    }
-}
-
-extension Defaults {
     enum Key: String {
         // MARK: General Settings
 
         case showThawIcon = "ShowIceIcon"
+        /// Thaw 2's key, so a migrated choice carries over.
+        case showDockIconWithSettings = "ShowDockIconWithSettings"
         case thawIcon = "IceIcon"
         case customThawIconIsTemplate = "CustomIceIconIsTemplate"
         case simpleMode = "SimpleMode"
+        case profilesEnabled = "ProfilesEnabled"
         case showSettingDescriptions = "ShowSettingDescriptions"
         case blackSettingsBackground = "BlackSettingsBackground"
+        case settingsAppearance = "SettingsAppearance"
         case simpleModeShowsPreview = "SimpleModeShowsPreview"
         case lastSettingsPane = "LastSettingsPane"
         case hiddenSidebarPanes = "HiddenSidebarPanes"
@@ -364,9 +237,11 @@ extension Defaults {
         case menuBarItemAlertReveals = "MenuBarItemAlertReveals"
         case autoZenWhileSharingScreen = "AutoZenWhileSharingScreen"
         case menuBarAppearanceSpaceOverrides = "MenuBarAppearanceSpaceOverrides"
+        case spaceMenuBarChoices = "SpaceMenuBarChoices"
         case lockThawBarPosition = "LockThawBarPosition"
-        case openHiddenItemsInMenuBar = "OpenHiddenItemsInMenuBar"
+        case useThawBarOnNotchOverflow = "UseThawBarOnNotchOverflow"
         case roundScreenCorners = "RoundScreenCorners"
+        case showLookOnBuiltInDisplayOnly = "ShowLookOnBuiltInDisplayOnly"
         case screenCornerRadius = "ScreenCornerRadius"
         case menuBarSpacers = "MenuBarSpacers"
         case enableExperimentalRevealSystemExtras = "EnableExperimentalRevealSystemExtras"
@@ -393,6 +268,8 @@ extension Defaults {
 
         case hotkeys = "Hotkeys"
         case profileHotkeys = "ProfileHotkeys"
+        /// Triggers saved before they moved to the Triggers module. Thaw only
+        /// checks whether any exist, to start that module switched on.
         case appRunningTriggers = "AppRunningTriggersV1"
         case menuBarItemHotkeys = "MenuBarItemHotkeys"
 
@@ -413,6 +290,9 @@ extension Defaults {
         case iconRefreshInterval = "IconRefreshInterval"
         case showMenuBarTooltips = "ShowMenuBarTooltips"
         case enableDiagnosticLogging = "EnableDiagnosticLogging"
+        case diagnosticLogMaxSizeMB = "DiagnosticLogMaxSizeMB"
+        case diagnosticLogRetentionDays = "DiagnosticLogRetentionDays"
+        case diagnosticLogRotationInterval = "DiagnosticLogRotationInterval"
         case enableMenuBarItemOverflow = "EnableMenuBarItemOverflow"
         case enableExperimentalSystemItemHiding = "EnableExperimentalSystemItemHiding"
         /// Who arranges the menu bar: Thaw (MenuBarArrangementMode.automatic)
@@ -443,9 +323,8 @@ extension Defaults {
         /// the panel comes and goes with the switch.
         case enableSwapBar = "EnableSwapBar"
         case swapOnThawIconClick = "SwapOnThawIconClick"
-        /// The control item panel, hung under Thaw's own icon. Read live so the
-        /// secondary click changes what it raises without a relaunch.
-        case enableControlItemPanel = "EnableControlItemPanel"
+        case searchOnThawIconClick = "SearchOnThawIconClick"
+        case showAlwaysHiddenOnIconDoubleClick = "ShowAlwaysHiddenOnIconDoubleClick"
         /// The Swap bar's key while it was the Lab "transport bar". Read once
         /// at launch so a tester who had it on keeps it; never written.
         case legacyEnableTransportBar = "EnableTransportBar"
@@ -456,6 +335,10 @@ extension Defaults {
         /// Off, it shows the notes that shipped with the build. A Privacy
         /// switch, so it is read live.
         case fetchReleaseNotes = "FetchReleaseNotes"
+        /// Whether What's New opens by itself after an update.
+        case showReleaseNotesAfterUpdate = "ShowReleaseNotesAfterUpdate"
+        /// Whether the Space indicator item runs.
+        case showSpaceIndicator = "ShowSpaceIndicator"
         /// Names the app holding the microphone, and reports that a camera is
         /// on, where macOS shows only a dot. Read live so the poller starts
         /// and stops without relaunching.
@@ -468,6 +351,7 @@ extension Defaults {
         case enableTimeMachineTakeover = "EnableTimeMachineTakeover"
         case enableTimerTakeover = "EnableTimerTakeover"
         case enableTextInputTakeover = "EnableTextInputTakeover"
+        case optInStandIns = "OptInStandIns"
         case zenModeWhileRecording = "ZenModeWhileRecording"
         /// Where the recording watch's announcements appear. Stored as the
         /// enum's string tag, since the display case carries an associated
@@ -488,14 +372,13 @@ extension Defaults {
         // MARK: Search
 
         case rememberSearchQuery = "RememberSearchQuery"
+        case showSearchShortcutBar = "ShowSearchShortcutBar"
         case menuBarSearchRecents = "MenuBarSearchRecents"
-        /// Where the search panel opens: remembered, centered, or at the
-        /// pointer. Stored as the SearchPresentation case's raw value.
+        /// The search layout's raw value; old styles migrate in
+        /// SearchPresentation(storedValue:).
         case menuBarSearchPresentation = "MenuBarSearchPresentation"
 
         // MARK: Internal
-
-        case menuBarSearchPanelFrameWithConfig = "MenuBarSearchPanelFrame_"
 
         /// The marketing version whose release notes the user has been shown
         /// (or implicitly skipped). Absent until first recorded, and absence
@@ -505,12 +388,6 @@ extension Defaults {
         // MARK: Menu Bar Item Custom Names
 
         case menuBarItemCustomNames = "MenuBarItemCustomNames"
-
-        /// The overlay strip's persisted item widths, as JSON keyed by
-        /// canonical persistent identifier. Written by the Overlay Menu Bar
-        /// while engaged; read when a concealed item has no saner width
-        /// source. Absent until the first recorded measurement.
-        case overlayItemWidths = "OverlayItemWidths"
 
         // MARK: Menu Bar Layout Table Access
 
@@ -551,27 +428,11 @@ extension Defaults {
         /// Hidden diagnostic flag; not exposed in Settings. Default: 1.0.
         case axMessagingTimeout
 
-        /// Whether automatic section-order passes plan drags with the LCS
-        /// planner (see DefaultValue.useLCSSectionOrderPlanner).
-        ///
-        /// Hidden diagnostic flag; not exposed in Settings. Default: true.
-        case useLCSSectionOrderPlanner
-
         /// Input-idle window (ms) required before a cursor-warping synthetic
         /// move (see DefaultValue.inputPauseThresholdMs).
         ///
         /// Hidden escape hatch; not exposed in Settings. Default: 50.
         case inputPauseThresholdMs
-
-        /// Whether Edit Layout opens the SwiftUI reorder editor (see DefaultValue.useReorderLayoutEditor).
-        /// Hidden; not exposed in Settings. Default: false.
-        case useReorderLayoutEditor
-
-        /// Whether Always-Hidden members are natively hidden via their
-        /// owners' preference domains (see DefaultValue.useNativeAlwaysHide).
-        ///
-        /// Hidden; not exposed in Settings. Default: false.
-        case useNativeAlwaysHide
 
         /// Hidden diagnostic: turns off the bridge that lets the Clock and the
         /// system shortcut open Notification Center while items are hidden.
@@ -626,11 +487,18 @@ extension Defaults {
         case settingsURISigningIdentities = "SettingsURISigningIdentities"
         case settingsURICodeHashes = "SettingsURICodeHashes"
 
-        // MARK: Profile Hooks
+        // MARK: Profiles
 
+        case lastSettledProfileID = "LastSettledProfileID"
+
+        // MARK: Modules
+
+        case enabledModules = "EnabledModules"
+        /// Settings left from before their features became modules. Thaw only
+        /// checks whether they exist, to start each module switched on.
         case globalPreProfileHook = "GlobalPreProfileHook"
         case globalPostProfileHook = "GlobalPostProfileHook"
-        case lastSettledProfileID = "LastSettledProfileID"
         case lastActiveProfileID = "LastActiveProfileID"
+        case widgetIconPublished = "StatusIconPrototype.published"
     }
 }

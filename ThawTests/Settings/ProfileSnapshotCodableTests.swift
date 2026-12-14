@@ -149,7 +149,7 @@ struct ProfileSnapshotCodableTests {
     // MARK: Fixtures
 
     /// Non-default fields expose dropped keys in the re-encoded comparison.
-    private static func generalSnapshot() -> GeneralSettingsSnapshot {
+    static func generalSnapshot() -> GeneralSettingsSnapshot {
         GeneralSettingsSnapshot(
             showThawIcon: false,
             thawIcon: alternateIcon,
@@ -169,7 +169,7 @@ struct ProfileSnapshotCodableTests {
         )
     }
 
-    private static func advancedSnapshot() -> AdvancedSettingsSnapshot {
+    static func advancedSnapshot() -> AdvancedSettingsSnapshot {
         AdvancedSettingsSnapshot(
             enableAlwaysHiddenSection: true,
             showAllSectionsOnUserDrag: false,
@@ -202,5 +202,75 @@ struct ProfileSnapshotCodableTests {
         let data = try encoder.encode(value)
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         return object.keys.sorted()
+    }
+}
+
+/// Saved profiles still name General and Advanced snapshots, though the
+/// settings now live in one model per page. Applying a profile and capturing
+/// it again has to give back exactly the bytes that were saved.
+@MainActor
+@Suite("Profile snapshots across the page models", .serialized, .scratchDefaults)
+struct ProfileSnapshotPageModelTests {
+    private let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }()
+
+    @Test("A General snapshot applied to the page models captures back byte for byte")
+    func generalSnapshotSurvivesThePageModels() throws {
+        let saved = ProfileSnapshotCodableTests.generalSnapshot()
+        let settings = AppSettings()
+        saved.apply(to: settings)
+        let recaptured = GeneralSettingsSnapshot.capture(from: settings)
+        #expect(try encoder.encode(recaptured) == encoder.encode(saved))
+    }
+
+    @Test("An Advanced snapshot applied to the page models captures back byte for byte")
+    func advancedSnapshotSurvivesThePageModels() throws {
+        let saved = ProfileSnapshotCodableTests.advancedSnapshot()
+        let settings = AppSettings()
+        saved.apply(to: settings)
+        let recaptured = AdvancedSettingsSnapshot.capture(from: settings)
+        #expect(try encoder.encode(recaptured) == encoder.encode(saved))
+        #expect(settings.layout.iconRefreshInterval == saved.iconRefreshInterval)
+        #expect(settings.visibility.tooltipDelay == saved.tooltipDelay)
+        #expect(settings.general.hideApplicationMenus == saved.hideApplicationMenus)
+        #expect(settings.tools.enableDiagnosticLogging == saved.enableDiagnosticLogging)
+    }
+}
+
+/// Switching profiles must not turn off Always Hidden or the overflow switch.
+@Suite("Profile section switches")
+struct ProfileSectionSwitchesTests {
+    private func snapshot(alwaysHidden: Bool, overflow: Bool = false, tooltips: Bool = false) -> AdvancedSettingsSnapshot {
+        var snapshot = AdvancedSettingsSnapshot.defaults
+        snapshot.enableAlwaysHiddenSection = alwaysHidden
+        snapshot.enableMenuBarItemOverflow = overflow
+        snapshot.showMenuBarTooltips = tooltips
+        return snapshot
+    }
+
+    @Test("Always Hidden follows a profile that stores it, and an older profile without the switch only turns it on", arguments: [
+        (false, true, true, false),
+        (false, true, false, true),
+        (true, false, false, true),
+    ])
+    func alwaysHidden(saved: Bool, current: Bool, storesSwitch: Bool, expected: Bool) {
+        let merged = snapshot(alwaysHidden: saved).merged(onto: snapshot(alwaysHidden: current), storesAlwaysHiddenSection: storesSwitch)
+        #expect(merged.enableAlwaysHiddenSection == expected)
+    }
+
+    @Test("The overflow switch keeps the current value either way", arguments: [true, false])
+    func overflowStaysCurrent(current: Bool) {
+        let merged = snapshot(alwaysHidden: false, overflow: !current).merged(onto: snapshot(alwaysHidden: false, overflow: current), storesAlwaysHiddenSection: true)
+        #expect(merged.enableMenuBarItemOverflow == current)
+    }
+
+    @Test("Other settings still come from the profile")
+    func otherSettingsApply() {
+        let merged = snapshot(alwaysHidden: false, tooltips: true)
+            .merged(onto: snapshot(alwaysHidden: false, tooltips: false), storesAlwaysHiddenSection: true)
+        #expect(merged.showMenuBarTooltips)
     }
 }

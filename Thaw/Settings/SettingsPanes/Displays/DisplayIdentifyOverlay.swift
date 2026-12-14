@@ -106,7 +106,7 @@ private struct DisplayIdentifyCard: View {
     @ScaledMetric(relativeTo: .largeTitle) private var numberSize: CGFloat = 56
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: ThawSpacing.compact) {
             if let number {
                 Text(verbatim: "\(number)")
                     .font(.system(size: numberSize, weight: .semibold).monospacedDigit())
@@ -119,9 +119,18 @@ private struct DisplayIdentifyCard: View {
                 .truncationMode(.middle)
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 16)
+        .padding(.vertical, ThawSpacing.gutter)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .thawGlass(.panel, in: RoundedRectangle(cornerRadius: ThawRadius.panel, style: .continuous))
         .accessibilityHidden(true)
     }
 }
+
+#if DEBUG
+    /// The card Identify flashes, without putting a panel on any display.
+    #Preview("Identify card") {
+        DisplayIdentifyCard(number: 2, name: "Studio Display")
+            .frame(width: 320, height: 132)
+            .padding()
+    }
+#endif

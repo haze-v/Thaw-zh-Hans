@@ -15,7 +15,7 @@ extension HIDEventManager {
     /// Subscribes to the settings and system notifications the manager has to
     /// react to, replacing any subscriptions from a previous call.
     func configureCancellables() {
-        var c = Set<AnyCancellable>()
+        var c = nativeHidingFollower()
 
         if let appState {
             // Pre-seed so the initial emission does no rearm work when
@@ -25,13 +25,12 @@ extension HIDEventManager {
             // Start or stop the mouse-moved tap when hover, tooltip or display
             // settings change. The continues below skip one event; a return
             // would end the observation.
-            let generalSettings = appState.settings.general
-            let advancedSettings = appState.settings.advanced
+            let visibilitySettings = appState.settings.visibility
             let displaySettings = appState.settings.displaySettings
             hoverSettingsObservationTask?.cancel()
             hoverSettingsObservationTask = Task { @MainActor [weak self] in
                 let changes = Observations {
-                    (generalSettings.showOnHover, advancedSettings.showMenuBarTooltips, displaySettings.configurations)
+                    (visibilitySettings.showOnHover, visibilitySettings.showMenuBarTooltips, displaySettings.configurations)
                 }
                 for await (showOnHover, _, _) in changes {
                     guard let self else { return }
@@ -141,13 +140,9 @@ extension HIDEventManager {
 
         // macOS can invalidate the tap's Mach port under resource pressure or
         // a permission change. 10 s matches the stuck-disable recovery threshold.
-        healthCheckTimer?.invalidate()
-        healthCheckTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in
-                self.performHealthCheck()
-            }
+        // It rests while the displays sleep or the session is away; the next check comes 10 s after.
+        healthCheck = IdleGate.shared.repeating(every: 10, tolerance: 2) { [weak self] in
+            self?.performHealthCheck()
         }
-        healthCheckTimer?.tolerance = 2
     }
 }

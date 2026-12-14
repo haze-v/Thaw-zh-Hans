@@ -8,7 +8,7 @@
 import AppKit
 import Foundation
 import MenuBarModel
-import Security
+import ThawModuleKit
 
 /// Handles settings manipulation via thaw:// URLs with whitelist-based security.
 @MainActor
@@ -31,15 +31,15 @@ enum SettingsURIHandler {
     }
 
     /// Keep global allow-lists, Defaults.Key mappings, and bounds together to prevent drift.
-    /// Per-display settings live in DisplaySettingsManager and perDisplayKeys instead.
+    /// Per-display settings live in DisplaySettingsManager and PerDisplayURIKeys instead.
     struct SettingURIEntry {
         /// How a setting's value is stored and parsed.
         enum Kind {
             case boolean
             case double(min: Double, max: Double)
             case integer(min: Int, max: Int)
-            /// An integer-backed enum validated by name, currently only
-            /// RehideStrategy.
+            /// An integer-backed enum validated by name: RehideStrategy
+            /// or SettingsAppearance.
             case enumeration
             case string
         }
@@ -57,26 +57,9 @@ enum SettingsURIHandler {
     }
 
     /// Unset keys read registered Defaults values; SettingsURIKeyTableTests ensures every global table key is registered.
-    static let keyTable: [String: SettingURIEntry] = [
-        // MARK: - General
-        "showThawIcon": SettingURIEntry(defaultsKey: .showThawIcon, kind: .boolean, isWritable: true),
-        "customThawIconIsTemplate": SettingURIEntry(defaultsKey: .customThawIconIsTemplate, kind: .boolean, isWritable: true),
-        "simpleMode": SettingURIEntry(defaultsKey: .simpleMode, kind: .boolean, isWritable: true),
-        "showSettingDescriptions": SettingURIEntry(defaultsKey: .showSettingDescriptions, kind: .boolean, isWritable: true),
-        "blackSettingsBackground": SettingURIEntry(defaultsKey: .blackSettingsBackground, kind: .boolean, isWritable: true),
-        "lockThawBarPosition": SettingURIEntry(defaultsKey: .lockThawBarPosition, kind: .boolean, isWritable: true),
-        "openHiddenItemsInMenuBar": SettingURIEntry(defaultsKey: .openHiddenItemsInMenuBar, kind: .boolean, isWritable: true),
-        "useThawBarOnlyOnNotchedDisplay": SettingURIEntry(defaultsKey: .useThawBarOnlyOnNotchedDisplay, kind: .boolean, isWritable: true),
-        "thawBarLocationOnHotkey": SettingURIEntry(defaultsKey: .thawBarLocationOnHotkey, kind: .boolean, isWritable: true),
-        "showOnClick": SettingURIEntry(defaultsKey: .showOnClick, kind: .boolean, isWritable: true),
-        "showOnHover": SettingURIEntry(defaultsKey: .showOnHover, kind: .boolean, isWritable: true),
-        "showOnScroll": SettingURIEntry(defaultsKey: .showOnScroll, kind: .boolean, isWritable: true),
-        "autoRehide": SettingURIEntry(defaultsKey: .autoRehide, kind: .boolean, isWritable: true),
-        "rehideInterval": SettingURIEntry(defaultsKey: .rehideInterval, kind: .double(min: 1, max: 300), isWritable: true),
-        "tempShowInterval": SettingURIEntry(defaultsKey: .tempShowInterval, kind: .double(min: 0, max: 30), isWritable: true),
-        "rehideStrategy": SettingURIEntry(defaultsKey: .rehideStrategy, kind: .enumeration, isWritable: true),
-
+    static let keyTable: [String: SettingURIEntry] = generalKeyTable.merging([
         // MARK: - Advanced
+
         "enableAlwaysHiddenSection": SettingURIEntry(defaultsKey: .enableAlwaysHiddenSection, kind: .boolean, isWritable: true),
         "showAllSectionsOnUserDrag": SettingURIEntry(defaultsKey: .showAllSectionsOnUserDrag, kind: .boolean, isWritable: true),
         "hideApplicationMenus": SettingURIEntry(defaultsKey: .hideApplicationMenus, kind: .boolean, isWritable: true),
@@ -95,14 +78,15 @@ enum SettingsURIHandler {
         "enableMenuBarItemDescenders": SettingURIEntry(defaultsKey: .enableMenuBarItemDescenders, kind: .boolean, isWritable: true),
         "enableSwapBar": SettingURIEntry(defaultsKey: .enableSwapBar, kind: .boolean, isWritable: true),
         "swapOnThawIconClick": SettingURIEntry(defaultsKey: .swapOnThawIconClick, kind: .boolean, isWritable: true),
-        "enableControlItemPanel": SettingURIEntry(defaultsKey: .enableControlItemPanel, kind: .boolean, isWritable: true),
+        "searchOnThawIconClick": SettingURIEntry(defaultsKey: .searchOnThawIconClick, kind: .boolean, isWritable: true),
+        "showAlwaysHiddenOnIconDoubleClick": SettingURIEntry(defaultsKey: .showAlwaysHiddenOnIconDoubleClick, kind: .boolean, isWritable: true),
         "fetchReleaseNotes": SettingURIEntry(defaultsKey: .fetchReleaseNotes, kind: .boolean, isWritable: true),
+        "showReleaseNotesAfterUpdate": SettingURIEntry(defaultsKey: .showReleaseNotesAfterUpdate, kind: .boolean, isWritable: true),
+        "showSpaceIndicator": SettingURIEntry(defaultsKey: .showSpaceIndicator, kind: .boolean, isWritable: true),
         "enableRecordingWatch": SettingURIEntry(defaultsKey: .enableRecordingWatch, kind: .boolean, isWritable: true),
         "zenModeWhileRecording": SettingURIEntry(defaultsKey: .zenModeWhileRecording, kind: .boolean, isWritable: true),
         "enableDesktopMenuHiding": SettingURIEntry(defaultsKey: .enableDesktopMenuHiding, kind: .boolean, isWritable: true),
-
-        // MARK: - Search
-    ]
+    ]) { general, _ in general }
 
     /// Derived from keyTable so the allow-lists can never disagree with it.
     static var supportedBooleanKeys: [String] {
@@ -126,16 +110,9 @@ enum SettingsURIHandler {
             return nil
         }.sorted()
     }
+}
 
-    /// Per-display settings keys (stored in DisplaySettingsManager, not Defaults)
-    static let perDisplayKeys: [String] = [
-        "useThawBar",
-        "thawBarLocation",
-        "alwaysShowHiddenItems",
-        "thawBarLayout",
-        "gridColumns",
-    ]
-
+extension SettingsURIHandler {
     // MARK: - Security
 
     /// Apps from the same developer that may control settings without the authorization prompt.
@@ -144,11 +121,28 @@ enum SettingsURIHandler {
 
     /// Whether a sender is trusted without asking: a built-in bundle ID signed by this app's team.
     /// An unsigned build of either side has no team and is never trusted this way.
-    static func isBuiltInTrusted(bundleId: String, senderTeamID: String?, ownTeamID: String?) -> Bool {
-        guard builtInTrustedBundleIDs.contains(bundleId),
+    static func isBuiltInTrusted(
+        bundleId: String,
+        senderTeamID: String?,
+        ownTeamID: String?,
+        ownBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> Bool {
+        guard isBuiltInBundleID(bundleId, ownBundleID: ownBundleID),
               let senderTeamID, let ownTeamID
         else { return false }
         return senderTeamID == ownTeamID
+    }
+
+    /// A partner app from the list, or one of this Thaw's own modules, which
+    /// are named after its bundle ID: com.stonerl.Thaw.module.triggers.
+    static func isBuiltInBundleID(_ bundleId: String, ownBundleID: String?) -> Bool {
+        if builtInTrustedBundleIDs.contains(bundleId) {
+            return true
+        }
+        guard let ownBundleID else { return false }
+        let prefix = ownBundleID + ModuleLaunchEnvironment.moduleBundleSeparator
+        let name = bundleId.dropFirst(prefix.count)
+        return bundleId.hasPrefix(prefix) && !name.isEmpty && !name.contains(".")
     }
 
     /// Whether the sender is a built-in trusted sender, judged by its own signature.
@@ -158,7 +152,9 @@ enum SettingsURIHandler {
         _ sender: SettingsURISender?,
         ownTeamID: () -> String? = { teamIdentifier(ofAppAt: Bundle.main.bundleURL, logName: "this app") }
     ) -> Bool {
-        guard let sender, builtInTrustedBundleIDs.contains(sender.bundleIdentifier) else { return false }
+        guard let sender, isBuiltInBundleID(sender.bundleIdentifier, ownBundleID: Bundle.main.bundleIdentifier) else {
+            return false
+        }
         return isBuiltInTrusted(
             bundleId: sender.bundleIdentifier,
             senderTeamID: sender.teamIdentifier,
@@ -166,27 +162,26 @@ enum SettingsURIHandler {
         )
     }
 
-    /// The team identifier in the code signature of the app at appURL.
+    /// The team identifier in the code signature of the app at appURL, read without validating it.
     static func teamIdentifier(ofAppAt appURL: URL, logName bundleId: String) -> String? {
-        var staticCode: SecStaticCode?
-        let createStatus = SecStaticCodeCreateWithPath(appURL as CFURL, [], &staticCode)
-        guard createStatus == errSecSuccess, let code = staticCode else {
-            diagLog.debug("Settings URI: Failed to create static code for \(bundleId): \(createStatus)")
+        do throws(CodeSignature.Failure) {
+            return try teamIdentifier(of: CodeSignature(appAt: appURL), logName: bundleId)
+        } catch {
+            diagLog.debug("Settings URI: Failed to create static code for \(bundleId): \(error.status)")
             return nil
         }
+    }
 
-        var signingInfo: CFDictionary?
-        let infoStatus = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &signingInfo)
-        guard infoStatus == errSecSuccess, let info = signingInfo as? [String: Any] else {
-            diagLog.debug("Settings URI: Failed to get signing info for \(bundleId): \(infoStatus)")
-            return nil
+    /// The team identifier in signature, read without validating it.
+    static func teamIdentifier(of signature: CodeSignature, logName bundleId: String) -> String? {
+        do throws(CodeSignature.Failure) {
+            if let teamId = try CodeSignature.teamIdentifier(in: signature.signingInformation()) {
+                return teamId
+            }
+            diagLog.debug("Settings URI: No team identifier found for \(bundleId)")
+        } catch {
+            diagLog.debug("Settings URI: Failed to get signing info for \(bundleId): \(error.status)")
         }
-
-        if let teamId = info[kSecCodeInfoTeamIdentifier as String] as? String {
-            return teamId
-        }
-
-        diagLog.debug("Settings URI: No team identifier found for \(bundleId)")
         return nil
     }
 
@@ -379,8 +374,7 @@ enum SettingsURIHandler {
         computedBooleans[entry.defaultsKey]?() ?? (Defaults.object(forKey: entry.defaultsKey) as? Bool) ?? false
     }
 
-    /// Reads a double setting's effective value, with the same registered-default
-    /// lookup as effectiveBool(for:).
+    /// Reads a double setting's effective value, with the same registered-default lookup as effectiveBool(for:).
     private static func effectiveDouble(for entry: SettingURIEntry) -> Double {
         (Defaults.object(forKey: entry.defaultsKey) as? Double) ?? 0
     }
@@ -443,19 +437,13 @@ enum SettingsURIHandler {
             return handleDoubleSet(key: key, value: value, entry: entry)
 
         case .enumeration:
-            return handleEnumSet(key: key, value: value, entry: entry)
+            return key == "settingsAppearance" ? handleAppearanceSet(value) : handleEnumSet(key: key, value: value, entry: entry)
 
         case .integer, .string:
             // No global integer or string setting is published yet.
             diagLog.warning("Settings URI: Key '\(key)' has an unsupported kind")
             return false
         }
-    }
-
-    private static func applyBooleanSetting(_ value: Bool, key: String, entry: SettingURIEntry) -> Bool {
-        Defaults.set(value, forKey: entry.defaultsKey)
-        postSettingsDidChangeNotification(key: key, value: value)
-        return true
     }
 
     /// Handles setting a double/numeric value with range validation.
@@ -511,6 +499,12 @@ enum SettingsURIHandler {
         itemID: String?,
         sectionAssignment: [String: MenuBarSection.Name]
     ) -> String? {
+        resolveRevealItemIdentifier(bundle: bundle, itemID: itemID, candidates: Array(sectionAssignment.keys))
+    }
+
+    /// Resolves bundle or item-id against the given item identifiers, such as
+    /// the assigned items for a reveal or the held ones for a release.
+    static func resolveRevealItemIdentifier(bundle: String?, itemID: String?, candidates: [String]) -> String? {
         let hasBundle = !(bundle?.isEmpty ?? true)
         let hasItemID = !(itemID?.isEmpty ?? true)
 
@@ -528,7 +522,7 @@ enum SettingsURIHandler {
         guard let bundle else { return nil }
 
         let prefix = "\(bundle):"
-        let matches = sectionAssignment.keys.filter { $0.hasPrefix(prefix) }
+        let matches = candidates.filter { $0.hasPrefix(prefix) }
         guard let match = matches.first, matches.count == 1 else {
             diagLog.warning(
                 "Settings URI reveal-item: bundle '\(bundle)' matched \(matches.count) assigned item(s), expected exactly 1"
@@ -554,69 +548,36 @@ enum SettingsURIHandler {
             return .specificDisplay(uuid: uuid)
         }
 
-        switch key {
-        case "useThawBar": return .activeDisplay
-        case "alwaysShowHiddenItems": return .allNonThawBarDisplays
-        case "thawBarLocation", "thawBarLayout", "gridColumns": return .allEnabledDisplays
-        default: return nil
-        }
+        return PerDisplayURIKeys.key(key)?.defaultScope
     }
 
-    private static func handlePerDisplaySet(key: String, value: String, displayUUID: String?) -> Bool {
-        guard let scope = resolvePerDisplayScope(key: key, displayUUID: displayUUID) else {
+    /// Per-display settings keys, stored in DisplaySettingsManager rather than Defaults.
+    static var perDisplayKeys: [String] {
+        PerDisplayURIKeys.all.map(\.name)
+    }
+
+    /// Validates the value against the key's entry and forwards it to the display settings.
+    static func handlePerDisplaySet(key: String, value: String, displayUUID: String?) -> Bool {
+        guard let entry = PerDisplayURIKeys.key(key), let scope = resolvePerDisplayScope(key: key, displayUUID: displayUUID) else {
             return false
         }
 
-        switch key {
-        case "useThawBar":
+        switch entry.kind {
+        case .flag:
             guard let boolValue = parseBool(value) else {
-                diagLog.warning("Settings URI: Invalid boolean value '\(value)' for useThawBar")
+                diagLog.warning("Settings URI: Invalid boolean value '\(value)' for \(key)")
                 return false
             }
             postPerDisplaySettingsDidChangeNotification(key: key, value: boolValue, scope: scope)
-            diagLog.info("Settings URI: Set useThawBar = \(boolValue) on \(scope.logDescription)")
-            return true
-
-        case "thawBarLocation":
-            guard let location = ThawBarLocation.fromString(value) else {
-                diagLog.warning("Settings URI: Invalid thawBarLocation value '\(value)'. Valid: dynamic, mousePointer, thawIcon, leftAligned, rightAligned (or 0-4)")
+        case let .value(accept, _, validValues):
+            guard let forwarded = accept(value) else {
+                diagLog.warning("Settings URI: Invalid \(key) value '\(value)'\(validValues.map { ". Valid: \($0)" } ?? "")")
                 return false
             }
-            postPerDisplaySettingsDidChangeNotification(key: key, stringValue: String(location.rawValue), scope: scope)
-            diagLog.info("Settings URI: Set thawBarLocation = \(location) on \(scope.logDescription)")
-            return true
-
-        case "alwaysShowHiddenItems":
-            guard let boolValue = parseBool(value) else {
-                diagLog.warning("Settings URI: Invalid boolean value '\(value)' for alwaysShowHiddenItems")
-                return false
-            }
-            postPerDisplaySettingsDidChangeNotification(key: key, value: boolValue, scope: scope)
-            diagLog.info("Settings URI: Set alwaysShowHiddenItems = \(boolValue) on \(scope.logDescription)")
-            return true
-
-        case "thawBarLayout":
-            guard let layout = ThawBarLayout.fromString(value) else {
-                diagLog.warning("Settings URI: Invalid thawBarLayout value '\(value)'. Valid: horizontal, vertical, grid (or 0, 1, 2)")
-                return false
-            }
-            postPerDisplaySettingsDidChangeNotification(key: key, stringValue: String(layout.rawValue), scope: scope)
-            diagLog.info("Settings URI: Set thawBarLayout = \(layout) on \(scope.logDescription)")
-            return true
-
-        case "gridColumns":
-            guard let intValue = Int(value) else {
-                diagLog.warning("Settings URI: Invalid gridColumns value '\(value)'")
-                return false
-            }
-            let clamped = Swift.max(2, Swift.min(intValue, 10))
-            postPerDisplaySettingsDidChangeNotification(key: key, stringValue: String(clamped), scope: scope)
-            diagLog.info("Settings URI: Set gridColumns = \(clamped) on \(scope.logDescription)")
-            return true
-
-        default:
-            return false
+            postPerDisplaySettingsDidChangeNotification(key: key, stringValue: forwarded, scope: scope)
         }
+        diagLog.info("Settings URI: Set \(key) = \(value) on \(scope.logDescription)")
+        return true
     }
 
     /// Handles "thaw://toggle?key=X" URLs.
@@ -655,9 +616,9 @@ enum SettingsURIHandler {
     }
 
     /// Handles toggling a per-display configuration value.
-    /// Currently only supports useThawBar and alwaysShowHiddenItems.
+    /// Supports the Boolean per-display keys.
     private static func handlePerDisplayToggle(key: String, displayUUID: String?) -> Bool {
-        guard key == "useThawBar" || key == "alwaysShowHiddenItems" else {
+        guard PerDisplayURIKeys.key(key)?.isFlag == true else {
             diagLog.warning("Settings URI: Toggle not supported for '\(key)'")
             return false
         }
@@ -672,40 +633,30 @@ enum SettingsURIHandler {
     }
 
     /// Posts a notification that a setting was changed externally via Settings URI.
-    private static func postSettingsDidChangeNotification(key: String, value: Bool) {
-        settingsChangeNotificationCenter.post(
-            name: .settingsDidChangeViaURI,
-            object: nil,
-            userInfo: [
-                "key": key,
-                "value": value,
-            ]
-        )
+    static func postSettingsDidChangeNotification(key: String, value: Bool) {
+        postSettingsDidChangeNotification(key: key, field: "value", value)
     }
 
     private static func postSettingsDidChangeNotification(key: String, doubleValue: Double) {
+        postSettingsDidChangeNotification(key: key, field: "doubleValue", doubleValue)
+    }
+
+    static func postSettingsDidChangeNotification(key: String, rawEnumValue: Int) {
+        postSettingsDidChangeNotification(key: key, field: "rawEnumValue", rawEnumValue)
+    }
+
+    private static func postSettingsDidChangeNotification(key: String, field: String, _ value: Any) {
         settingsChangeNotificationCenter.post(
             name: .settingsDidChangeViaURI,
             object: nil,
             userInfo: [
                 "key": key,
-                "doubleValue": doubleValue,
+                field: value,
             ]
         )
     }
 
-    private static func postSettingsDidChangeNotification(key: String, rawEnumValue: Int) {
-        settingsChangeNotificationCenter.post(
-            name: .settingsDidChangeViaURI,
-            object: nil,
-            userInfo: [
-                "key": key,
-                "rawEnumValue": rawEnumValue,
-            ]
-        )
-    }
-
-    private static func postPerDisplaySettingsDidChangeNotification(
+    static func postPerDisplaySettingsDidChangeNotification(
         key: String,
         value: Bool? = nil,
         stringValue: String? = nil,
@@ -759,21 +710,6 @@ enum SettingsURIHandler {
             case let .specificDisplay(uuid): return "display \(uuid)"
             }
         }
-
-        var specificUUID: String? {
-            if case let .specificDisplay(uuid) = self {
-                return uuid
-            }
-            return nil
-        }
-    }
-
-    static func getWhitelist() -> [String] {
-        return Defaults.stringArray(forKey: .settingsURIWhitelist) ?? []
-    }
-
-    static func isEnabled() -> Bool {
-        return Defaults.bool(forKey: .settingsURIEnabled)
     }
 
     // MARK: - Getters (Read Operations)
@@ -831,8 +767,8 @@ enum SettingsURIHandler {
                 return createErrorResponse(requestId: requestId, error: "Display UUID required", details: "Provide display=<uuid> when key=display")
             }
         case "version":
-            let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
-            let buildVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+            let shortVersion = Bundle.main.versionString ?? "unknown"
+            let buildVersion = Bundle.main.buildString ?? "unknown"
             return [
                 "requestId": requestId,
                 "status": "success",
@@ -859,46 +795,9 @@ enum SettingsURIHandler {
 
     /// Gets a single setting value with metadata.
     private static func getSettingValue(key: String, displayUUID: String?) -> [String: Any]? {
-        if perDisplayKeys.contains(key) {
-            guard let config = getDisplayConfiguration(forUUID: displayUUID) else {
-                // Unknown display UUID
-                return nil
-            }
-
-            switch key {
-            case "useThawBar":
-                return [
-                    "value": config.useThawBar,
-                    "type": "boolean",
-                ]
-            case "thawBarLocation":
-                return [
-                    "value": String(describing: config.thawBarLocation),
-                    "rawValue": config.thawBarLocation.rawValue,
-                    "type": "enum",
-                    "validValues": ["dynamic": 0, "mousePointer": 1, "thawIcon": 2],
-                ]
-            case "alwaysShowHiddenItems":
-                return [
-                    "value": config.alwaysShowHiddenItems,
-                    "type": "boolean",
-                ]
-            case "thawBarLayout":
-                return [
-                    "value": String(describing: config.thawBarLayout),
-                    "rawValue": config.thawBarLayout.rawValue,
-                    "type": "enum",
-                    "validValues": ["horizontal": 0, "vertical": 1, "grid": 2],
-                ]
-            case "gridColumns":
-                return [
-                    "value": config.gridColumns,
-                    "type": "integer",
-                    "range": ["min": 2, "max": 10],
-                ]
-            default:
-                return nil
-            }
+        if let perDisplay = PerDisplayURIKeys.key(key) {
+            // An unknown display UUID has no configuration to read.
+            return getDisplayConfiguration(forUUID: displayUUID).map(perDisplay.reading)
         }
 
         guard let entry = keyTable[key] else { return nil }
@@ -929,7 +828,7 @@ enum SettingsURIHandler {
                 ]
             }
 
-            return [
+            return key == "settingsAppearance" ? SettingsAppearance.stored().uriValue : [
                 "rawValue": rawValue,
                 "type": "enum",
             ]
@@ -967,8 +866,8 @@ enum SettingsURIHandler {
             displaysData[uuid] = getDisplayInfo(screen: screen, uuid: uuid)
         }
 
-        let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
-        let buildVersion = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+        let shortVersion = Bundle.main.versionString ?? "unknown"
+        let buildVersion = Bundle.main.buildString ?? "unknown"
 
         return [
             "requestId": requestId,
@@ -1025,12 +924,7 @@ enum SettingsURIHandler {
             "isPrimary": screen == NSScreen.main,
             "hasNotch": screen.hasNotch,
             "resolution": "\(Int(screen.frame.width))x\(Int(screen.frame.height))",
-            "useThawBar": config.useThawBar,
-            "thawBarLocation": String(describing: config.thawBarLocation),
-            "alwaysShowHiddenItems": config.alwaysShowHiddenItems,
-            "thawBarLayout": String(describing: config.thawBarLayout),
-            "gridColumns": config.gridColumns,
-        ]
+        ].merging(PerDisplayURIKeys.values(of: config)) { _, value in value }
     }
 
     private static func getAllDisplays(requestId: String) -> [String: Any] {
@@ -1068,7 +962,7 @@ enum SettingsURIHandler {
         // Check if we have config for disconnected display
         if let configs = Defaults.data(forKey: .displayThawBarConfigurations)
             .flatMap({ try? JSONDecoder().decode([String: DisplayThawBarConfiguration].self, from: $0) }),
-            let config = configs[uuid]
+           let config = configs[uuid]
         {
             return [
                 "requestId": requestId,
@@ -1077,12 +971,7 @@ enum SettingsURIHandler {
                     "uuid": uuid,
                     "name": "Disconnected Display",
                     "isConnected": false,
-                    "useThawBar": config.useThawBar,
-                    "thawBarLocation": String(describing: config.thawBarLocation),
-                    "alwaysShowHiddenItems": config.alwaysShowHiddenItems,
-                    "thawBarLayout": String(describing: config.thawBarLayout),
-                    "gridColumns": config.gridColumns,
-                ],
+                ].merging(PerDisplayURIKeys.values(of: config)) { _, value in value },
             ]
         }
 

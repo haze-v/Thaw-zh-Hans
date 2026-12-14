@@ -16,6 +16,8 @@ enum SystemModuleGlyph {
         "AirDrop": "airdrop",
         "Battery": "battery.100",
         "Bluetooth": "bluetooth",
+        "Clock": "clock",
+        "ControlCenter": "switch.2",
         "Displays": "display",
         "FocusModes": "moon.fill",
         "Keyboard": "keyboard",
@@ -43,7 +45,7 @@ enum SystemModuleGlyph {
     }
 
     /// AppKit's private symbol loader, which also finds the public symbols.
-    private static func privateSymbol(_ name: String) -> NSImage? {
+    static func privateSymbol(_ name: String) -> NSImage? {
         let selector = NSSelectorFromString("imageWithPrivateSystemSymbolName:accessibilityDescription:")
         guard NSImage.responds(to: selector), let implementation = NSImage.method(for: selector) else { return nil }
         typealias Loader = @convention(c) (AnyClass, Selector, NSString, NSString?) -> NSImage?

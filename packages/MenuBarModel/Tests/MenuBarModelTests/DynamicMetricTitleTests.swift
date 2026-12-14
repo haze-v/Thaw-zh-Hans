@@ -263,55 +263,58 @@ struct DynamicMetricTitleTests {
 
         #expect(tag("CPU 42%").tagIdentifier == tag("CPU 43%").tagIdentifier)
     }
+}
 
-    // MARK: Countdown-prefix titles
-
-    @Test("Outlook is matched, its helper bundles included")
-    func matchesOutlook() {
-        #expect(MenuBarItemTag.hasCountdownPrefixTitles("com.microsoft.Outlook"))
-        // The metric rule would keep Outlook's volatile countdown before ": ".
-        #expect(!MenuBarItemTag.hasDynamicMetricTitles("com.microsoft.Outlook"))
+@Suite("iStat Menus weekday clocks")
+struct IStatWeekdayClockTitleTests {
+    @Test(
+        "A weekday clock keeps one live and saved identity",
+        arguments: ["Mon, 0:00", "Tue, 12:00", "Wed, 9:41 AM", "Thu, 9:41 PM", "Fri, 23:59", "Sat, 0:00", "Sun, 11:59"]
+    )
+    func weekdayClockKeepsOneIdentity(_ title: String) {
+        let bundle = MenuBarItemTag.iStatMenusStatusBundleID
+        let tag = MenuBarItemTag(namespace: .string(bundle), title: title)
+        #expect(tag.tagIdentifier == "\(bundle):#, #:#")
+        #expect(MenuBarItemTag.canonicalPersistentIdentifier("\(bundle):\(title)") == tag.tagIdentifier)
     }
 
-    @Test("A counting-down meeting keeps one identity")
-    func countdownCollapsesToTheMeetingName() {
-        func tag(_ title: String) -> MenuBarItemTag {
-            MenuBarItemTag(
-                namespace: .string("com.microsoft.Outlook"),
-                title: title,
-                windowID: nil,
-                instanceIndex: 0
-            )
-        }
-
-        let meeting = "Florida and Advent Daily Reconciliation Meeting"
-        let identifiers = Set(
-            ["17m:  ", "9m:  ", "8m:  ", "7m:  ", "Now:  "]
-                .map { tag($0 + meeting).tagIdentifier }
-        )
-        #expect(identifiers == ["com.microsoft.Outlook:\(meeting)"])
+    @Test("A weekday clock with seconds or without the comma drops its weekday; a weekday before another reading stays", arguments: [
+        ("Fri, 23:59:07", "#, #:#:#"),
+        ("Sat, 0:00:00", "#, #:#:#"),
+        ("Fri 23:59", "# #:#"),
+        ("Sat 12:00:00 AM", "# #:#:#"),
+        ("Sat 42%", "Sat #%"),
+    ])
+    func weekdayClockVariantsKeepOneIdentity(title: String, canonical: String) {
+        let bundle = MenuBarItemTag.iStatMenusStatusBundleID
+        let tag = MenuBarItemTag(namespace: .string(bundle), title: title)
+        #expect(tag.tagIdentifier == "\(bundle):\(canonical)")
+        #expect(MenuBarItemTag.canonicalPersistentIdentifier("\(bundle):\(title)") == tag.tagIdentifier)
     }
 
-    @Test("Different meetings stay different items")
-    func differentMeetingsStayDistinct() {
-        #expect(
-            MenuBarItemTag.canonicalCountdownPrefixTitle("7m:  Team sync")
-                != MenuBarItemTag.canonicalCountdownPrefixTitle("7m:  Standup")
-        )
+    @Test("Saved weekday aliases collapse and other item identities stay distinct")
+    func savedWeekdayClockVariantsCollapse() {
+        let bundle = MenuBarItemTag.iStatMenusStatusBundleID
+        let saved = ["Fri, #:#", "Sat, #:#", "Sun, #:#", "Mon, #:#", "#, #:#", "15:41", "CPU 42%", "MEM 42%", "Fri, #:#:1", "Fri, #:#:#", "Sat, #:#:#"]
+        let canonical = MenuBarItemTag.canonicalPersistentIdentifiers(saved.map { "\(bundle):\($0)" })
+        let expected = ["#, #:#", "#:#", "CPU #%", "MEM #%", "#, #:#:1", "#, #:#:#"]
+        #expect(canonical == expected.map { "\(bundle):\($0)" })
     }
+}
 
-    @Test("A title with nothing behind the countdown is left alone")
-    func emptyRemainderPassesThrough() {
-        #expect(MenuBarItemTag.canonicalCountdownPrefixTitle("No meetings") == "No meetings")
-        #expect(MenuBarItemTag.canonicalCountdownPrefixTitle("Now:  ") == "Now:  ")
-    }
-
-    @Test("Stored Outlook identifiers canonicalize the same way")
-    func persistentIdentifiersCanonicalize() {
-        let canonical = MenuBarItemTag.canonicalPersistentIdentifiers([
-            "com.microsoft.Outlook:17m:  Team sync",
-            "com.microsoft.Outlook:Now:  Team sync",
-        ])
-        #expect(canonical == ["com.microsoft.Outlook:Team sync"])
+@Suite("iStat Menus battery states")
+struct IStatBatteryStateTitleTests {
+    @Test("A battery reading drops its charge state; one that names another reading stays", arguments: [
+        ("Battery 100%, Charged", "Battery #%"),
+        ("Battery 87%, 1:23 Until Full", "Battery #%"),
+        ("Battery #%, #:# Until Full", "Battery #%"),
+        ("Battery 45%, Not Charging.", "Battery #%"),
+        ("Battery 80%, AirPods Pro 45%", "Battery #%, AirPods Pro #%"),
+    ])
+    func batteryStateKeepsOneIdentity(title: String, canonical: String) {
+        let bundle = MenuBarItemTag.iStatMenusStatusBundleID
+        let tag = MenuBarItemTag(namespace: .string(bundle), title: title)
+        #expect(tag.tagIdentifier == "\(bundle):\(canonical)")
+        #expect(MenuBarItemTag.canonicalPersistentIdentifier("\(bundle):\(title)") == tag.tagIdentifier)
     }
 }

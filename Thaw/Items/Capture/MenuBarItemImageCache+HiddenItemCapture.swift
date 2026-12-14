@@ -15,13 +15,18 @@ nonisolated struct HiddenItemCaptureResult: Equatable {
     let missing: [String]
     /// The items left alone because their picture was already good.
     let kept: Int
+    /// macOS had no room on the bar, so nothing was revealed: a revealed item would stay behind its overflow arrow.
+    let barIsFull: Bool
 
-    init(captured: Int, total: Int, missing: [String], kept: Int = 0) {
+    init(captured: Int, total: Int, missing: [String], kept: Int = 0, barIsFull: Bool = false) {
         self.captured = captured
         self.total = total
         self.missing = missing
         self.kept = kept
+        self.barIsFull = barIsFull
     }
+
+    static let fullBar = HiddenItemCaptureResult(captured: 0, total: 0, missing: [], barIsFull: true)
 
     /// Tallies items as (name, got a new picture), with kept items counted apart. The same
     /// name lists once, since an app's items can share one.
@@ -35,37 +40,34 @@ nonisolated struct HiddenItemCaptureResult: Equatable {
 }
 
 extension MenuBarItemImageCache {
-    /// Whether a prewarm leaves this item out. A Control Center module Thaw hid by switching
-    /// it off never draws when revealed, so it would only cost a settle wait. A blank item has
-    /// no size on the bar, except an app Native hiding keeps off it until this capture reveals it.
-    @MainActor
-    func prewarmSkips(_ item: MenuBarItem) -> Bool {
-        item.tag.isControlCenterGovernable
-            || appState?.menuBarManager.nativeAppHidingExperiment.allowsCaptureReveal != true && Self.isBlankItem(item.bounds)
-    }
-
-    /// Unlike the automatic passes this also runs under Native hiding, where each
-    /// reveal makes macOS rebuild the bar. Items whose picture is already good are left
-    /// alone unless retakingAll, since each reveal risks a worse one. Nil when no capture can run.
+    /// The only pass that reveals hidden items for a picture, with either hiding method.
+    /// Under Native hiding each reveal makes macOS rebuild the bar.
     @MainActor
     func captureHiddenItems(retakingAll: Bool = false) async -> HiddenItemCaptureResult? {
         guard let appState else { return nil }
-        let native = appState.menuBarManager.nativeAppHidingExperiment
-        native.allowsCaptureReveal = true
-        defer { native.allowsCaptureReveal = false }
-        guard ConcealedPrewarmGate.mayReveal(for: appState) else { return nil }
+        defer {
+            withExtendedLifetime(appState) { /* Only keeps appState alive to here. */ }
+        }
+        return await concealedPrewarm().captureHiddenItems(retakingAll: retakingAll)
+    }
 
-        let sections: [MenuBarSection.Name] = [.hidden, .alwaysHidden]
-        let alreadyGood = retakingAll ? [] : Set(sections.flatMap { appState.itemManager.itemCache[$0] }
-            .filter { !Self.prewarmNeedsCapture(cachedImage: image(for: $0.tag), wouldAttemptCapture: true) }
-            .map(\.tag))
-        let tally = RequestedCaptureTally()
-        await prewarmConcealedImages(sections: sections, onlyMissingImages: !retakingAll, tally: tally)
-        let newlyCaptured = tally.tags
+    /// Whether Capture Hidden Items would give a hidden item its first good picture.
+    @MainActor
+    var hiddenItemsNeedPictures: Bool {
+        appState != nil && concealedPrewarm().hiddenItemsNeedPictures
+    }
 
-        let items = sections.flatMap { appState.itemManager.itemCache[$0] }
-            .filter { Self.isCapturable($0) && !Self.isBlankItem($0.bounds) && !$0.tag.isControlCenterGovernable }
-        let attempted = items.filter { !alreadyGood.contains($0.tag) || Self.isTag($0.tag, in: newlyCaptured) }
+    /// Counts kept and attempted pictures using identities that survive a rebuilt menu bar.
+    /// Known pictures stay counted even when Native hiding makes their parked frames narrow.
+    static nonisolated func hiddenItemCaptureResult(
+        items: [MenuBarItem], alreadyGood: Set<MenuBarItemTag>, newlyCaptured: Set<MenuBarItemTag>
+    ) -> HiddenItemCaptureResult {
+        let pictured = alreadyGood.union(newlyCaptured)
+        let items = items.filter {
+            Self.isCapturable($0) && !$0.tag.isControlCenterGovernable
+                && (!Self.isBlankItem($0.bounds) || Self.isTag($0.tag, in: pictured))
+        }
+        let attempted = items.filter { !Self.isTag($0.tag, in: alreadyGood) || Self.isTag($0.tag, in: newlyCaptured) }
         return .tally(
             attempted.map { (name: $0.displayName, hasImage: Self.isTag($0.tag, in: newlyCaptured)) },
             kept: items.count - attempted.count

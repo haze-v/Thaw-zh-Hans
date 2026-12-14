@@ -39,17 +39,14 @@ final class MoveCircuitBreaker {
     static nonisolated let initialCooldown: Duration = .seconds(60)
     /// Ceiling on the exponential backoff.
     static nonisolated let maximumCooldown: Duration = .seconds(600)
-    /// How long without a trip before the backoff resets to the initial value.
+    /// How long quiet after a cooldown ends before the backoff resets to the initial value.
     static nonisolated let backoffResetInterval: Duration = .seconds(300)
 
-    private struct Event {
-        let at: ContinuousClock.Instant
-        let signal: Signal
-    }
-
-    private var events: [Event] = []
+    private var storeWrites = TimestampWindow(length: MoveCircuitBreaker.window, expiry: .pastLength)
+    private var failures = TimestampWindow(length: MoveCircuitBreaker.window, expiry: .pastLength)
     private var openUntil: ContinuousClock.Instant?
-    private var lastTripAt: ContinuousClock.Instant?
+    /// When the last cooldown ended, or ends. Measured from here, a storm that resumes as each cooldown ends keeps escalating.
+    private var quietSince: ContinuousClock.Instant?
     private var cooldown: Duration = MoveCircuitBreaker.initialCooldown
     private var trips = 0
 
@@ -63,7 +60,7 @@ final class MoveCircuitBreaker {
     var stateDescription: String {
         let now = ContinuousClock.now
         let openFor = openUntil.map { max(Duration.zero, now.duration(to: $0)) } ?? .zero
-        return "trips=\(trips) open=\(isOpen) openFor=\(openFor) window=\(events.count) cooldown=\(cooldown)"
+        return "trips=\(trips) open=\(isOpen) openFor=\(openFor) window=\(storeWrites.count + failures.count) cooldown=\(cooldown)"
     }
 
     /// Records activity and trips when a limit is crossed. Returns whether the
@@ -71,21 +68,22 @@ final class MoveCircuitBreaker {
     @discardableResult
     func note(_ signal: Signal) -> Bool {
         let now = ContinuousClock.now
-        prune(before: now)
-        events.append(Event(at: now, signal: signal))
+        storeWrites.removeExpired(at: now)
+        failures.removeExpired(at: now)
+        switch signal {
+        case .storeWrite: storeWrites.record(at: now)
+        case .failedVerification: failures.record(at: now)
+        }
         if isOpen {
             return true
         }
 
-        let storeWrites = events.count { $0.signal == .storeWrite }
-        let failures = events.count { $0.signal == .failedVerification }
-
         var reasons = [String]()
-        if storeWrites > Self.storeWriteLimit {
-            reasons.append("\(storeWrites) store writes")
+        if storeWrites.count > Self.storeWriteLimit {
+            reasons.append("\(storeWrites.count) store writes")
         }
-        if failures > Self.failureLimit {
-            reasons.append("\(failures) failed verifications")
+        if failures.count > Self.failureLimit {
+            reasons.append("\(failures.count) failed verifications")
         }
         guard !reasons.isEmpty else { return false }
 
@@ -97,12 +95,12 @@ final class MoveCircuitBreaker {
     private func openFor(reason: String, now: ContinuousClock.Instant) {
         // A trip long enough after the last one means the bar had settled, so
         // the backoff starts over rather than punishing a one-off.
-        if let lastTripAt, lastTripAt.duration(to: now) > Self.backoffResetInterval {
+        if let quietSince, quietSince.duration(to: now) > Self.backoffResetInterval {
             cooldown = Self.initialCooldown
         }
-        lastTripAt = now
         trips += 1
         openUntil = now.advanced(by: cooldown)
+        quietSince = openUntil
         MenuBarItemManager.diagLog.error(
             "Move circuit breaker tripped: \(reason) within \(Self.window); "
                 + "pausing reordering for \(cooldown) (\(stateDescription))"
@@ -117,14 +115,12 @@ final class MoveCircuitBreaker {
     /// breaker so automatic passes can resume; the escalated cooldown is kept,
     /// so if the storm returns it backs off for longer than last time.
     func noteUserOverride() {
-        events.removeAll()
+        storeWrites.removeAll()
+        failures.removeAll()
         openUntil = nil
+        quietSince = quietSince.map { min($0, .now) }
         MenuBarItemManager.diagLog.info(
             "Move circuit breaker cleared by a user move (\(stateDescription))"
         )
-    }
-
-    private func prune(before now: ContinuousClock.Instant) {
-        events.removeAll { now - $0.at > Self.window }
     }
 }

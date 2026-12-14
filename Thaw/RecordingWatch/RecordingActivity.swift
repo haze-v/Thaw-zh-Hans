@@ -64,6 +64,19 @@ nonisolated enum RecordingWatchAnnouncement: Equatable, Sendable {
 /// saying out loud, kept apart from the manager so the edge handling is
 /// unit-testable without CoreAudio.
 nonisolated enum RecordingWatchPolicy {
+    /// Whether the alerts can run at all; their switch is in Visibility.
+    static let alertsAvailable = true
+
+    /// Whether the alerts run, given the saved switch.
+    static func alertsOn(saved: Bool, available: Bool = alertsAvailable) -> Bool {
+        available && saved
+    }
+
+    /// Whether the devices are read at all: for the alerts, or for Zen Mode.
+    static func shouldSample(alerts: Bool, zenMode: Bool) -> Bool {
+        alerts || zenMode
+    }
+
     /// The announcements owed for a move from old to new.
     ///
     /// Rising edges only. A device switching on is the event the user cannot

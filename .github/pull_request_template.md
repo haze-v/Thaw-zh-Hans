@@ -48,7 +48,7 @@ PR Type says what changed (CI/CD, Documentation, Other for chores). Tick ops for
 -->
 
 - [ ] menubar
-- [ ] icebar
+- [ ] thawbar
 - [ ] layout
 - [ ] appearance
 - [ ] settings
@@ -57,6 +57,7 @@ PR Type says what changed (CI/CD, Documentation, Other for chores). Tick ops for
 - [ ] profiles
 - [ ] hotkeys
 - [ ] updates
+- [ ] punkto
 - [ ] ops
 
 ## Does this PR introduce a breaking change?
@@ -73,7 +74,7 @@ PR Type says what changed (CI/CD, Documentation, Other for chores). Tick ops for
 ## PR Checklist
 
 - [ ] I've built and run the app locally and verified that it works as expected.
-- [ ] I've run `swiftformat .` and the strict lint for my branch (see [AGENTS.md](https://github.com/thaw-app/Thaw/blob/development/AGENTS.md#checks-to-run)).
+- [ ] I've run `sh scripts/format.sh` and the strict lint for my branch (see [AGENTS.md](https://github.com/thaw-app/Thaw/blob/development/AGENTS.md#checks-to-run)).
 - [ ] I've run the smallest relevant test commands and listed them below.
 - [ ] I've added tests for new behavior (if applicable).
 - [ ] I've noted which macOS versions I tested on (15, 26 or 27).
@@ -87,6 +88,18 @@ PR Type says what changed (CI/CD, Documentation, Other for chores). Tick ops for
 Test commands run:
 
 -
+
+## Accessibility
+
+<!--
+For changes to anything Thaw shows. Leave a box unchecked when it doesn't apply. The coding standards list the helpers to use:
+https://github.com/thaw-app/Thaw/blob/development/docs/CODING_STANDARDS.md#accessibility
+-->
+
+- [ ] New or changed controls have a name VoiceOver reads, and custom controls expose their role, state and actions.
+- [ ] Everything new can be reached and used with the keyboard alone, including with Full Keyboard Access on.
+- [ ] Motion, glass and selection follow Reduce Motion, Reduce Transparency, Increase Contrast and Differentiate Without Color.
+- [ ] I ran the audit in Xcode's Accessibility Inspector on the changed views, and fixed or explained what it found.
 
 ## Known limitations / follow-ups
 

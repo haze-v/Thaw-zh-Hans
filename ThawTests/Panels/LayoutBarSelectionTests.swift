@@ -9,41 +9,7 @@ import AppKit
 import MenuBarModel
 import Testing
 @testable import Thaw
-
-/// A drag of the selection as the destination sees it, at a fixed spot in the window.
-@MainActor
-private final class SelectionDrag: NSObject, NSDraggingInfo {
-    let draggingSource: Any?
-    let draggingLocation: NSPoint
-    var draggingFormation = NSDraggingFormation.default
-    var animatesToDestination = false
-    var numberOfValidItemsForDrop = 1
-
-    init(source: Any?, location: NSPoint) {
-        self.draggingSource = source
-        self.draggingLocation = location
-    }
-
-    var draggingDestinationWindow: NSWindow? { nil }
-    var draggingSourceOperationMask: NSDragOperation { .move }
-    var draggedImageLocation: NSPoint { draggingLocation }
-    var draggedImage: NSImage? { nil }
-    var draggingPasteboard: NSPasteboard { NSPasteboard(name: NSPasteboard.Name("ThawTests.LayoutSelection")) }
-    var draggingSequenceNumber: Int { 1 }
-    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
-
-    func slideDraggedImage(to _: NSPoint) {}
-
-    func enumerateDraggingItems(
-        options _: NSDraggingItemEnumerationOptions = [],
-        for _: NSView?,
-        classes _: [AnyClass],
-        searchOptions _: [NSPasteboard.ReadingOptionKey: Any] = [:],
-        using _: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
-    ) {}
-
-    func resetSpringLoading() {}
-}
+import ThawUI
 
 @MainActor
 @Suite(.serialized, .scratchDefaults)
@@ -123,16 +89,10 @@ struct LayoutBarSelectionTests {
         }
     }
 
-    private static func pair() -> [MenuBarItem] {
-        ["One", "Two"].map {
-            World.item(MenuBarItemTag(namespace: .string("com.example.Pair"), title: $0, instanceIndex: 0))
-        }
-    }
-
     @Test("Section names use existing catalog translations in menus and VoiceOver", arguments: [
         (MenuBarSectionName.visible, "Visible"),
         (.hidden, "Hidden"),
-        (.alwaysHidden, "Always-Hidden"),
+        (.alwaysHidden, "Always Hidden"),
     ])
     func sectionNamesUseCatalogTranslations(section: MenuBarSectionName, key: String) {
         let expected = Bundle.main.localizedString(forKey: key, value: nil, table: nil)
@@ -146,7 +106,7 @@ struct LayoutBarSelectionTests {
     @Test("The bar lists its items as units, a bundle's items as one, and its control item as unselectable")
     func unitsFollowTheBar() throws {
         let alpha = World.item("Alpha")
-        let pair = Self.pair()
+        let pair = World.pair()
         let bar = try Bar([alpha] + pair + [World.item(.visibleControlItem)], section: .visible)
 
         let units = bar.container.selectionUnits()
@@ -268,7 +228,7 @@ struct LayoutBarSelectionTests {
         #expect(bar.commands.count == 1)
         #expect(bar.commands.first?.itemIDs == items.map(\.uniqueIdentifier))
         #expect(bar.commands.first?.placement == .end)
-        #expect(bar.selection.count == 0)
+        #expect(bar.selection.count == 2, "the stand-in mover refuses, so the selection comes back")
     }
 
     @Test("Dropping a dragged selection on a bar moves it there in one batch")
@@ -278,7 +238,7 @@ struct LayoutBarSelectionTests {
         let views = try items.map(bar.view)
         _ = try bar.click(views[1])
         _ = try bar.click(views[2], flags: .command)
-        let drop = SelectionDrag(source: bar.scrollView, location: bar.point(on: views[0]))
+        let drop = TestDrag(source: bar.scrollView, location: bar.point(on: views[0]))
 
         #expect(bar.scrollView.draggingEntered(drop) == .move)
         #expect(bar.scrollView.draggingUpdated(drop) == .move)
@@ -297,7 +257,7 @@ struct LayoutBarSelectionTests {
     func otherDragsAreRefused() throws {
         let item = World.item("Alpha")
         let bar = try Bar([item])
-        let drop = SelectionDrag(source: nil, location: .zero)
+        let drop = TestDrag(source: nil, location: .zero)
         #expect(bar.scrollView.draggingEntered(drop) == [])
         #expect(!bar.scrollView.performDragOperation(drop))
     }

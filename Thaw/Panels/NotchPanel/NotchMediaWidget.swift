@@ -55,14 +55,14 @@ final class NotchMediaWidget: NotchWidget {
     }
 
     func matches(_ item: MenuBarItem) -> Bool {
-        guard case let .string(bundleID) = item.tag.namespace else {
+        guard let bundleID = item.tag.namespace.bundleIdentifier else {
             return false
         }
         return Self.supportedApps[bundleID] != nil
     }
 
     func prepare(for item: MenuBarItem) {
-        guard case let .string(bundleID) = item.tag.namespace else {
+        guard let bundleID = item.tag.namespace.bundleIdentifier else {
             player = nil
             return
         }
@@ -94,10 +94,11 @@ final class NotchMediaWidget: NotchWidget {
     /// something unrelated invalidated the panel. Revealing the descender only
     /// appeared to work because it changes the panel's own state first.
     private struct WidgetBody: View {
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
         let widget: NotchMediaWidget
 
         var body: some View {
-            VStack(spacing: 8) {
+            VStack(spacing: ThawSpacing.base) {
                 VStack(spacing: 1) {
                     Text(widget.trackTitle ?? "Nothing Playing")
                         .font(ThawType.body.weight(.semibold))
@@ -118,7 +119,7 @@ final class NotchMediaWidget: NotchWidget {
                     transportButton("forward.fill", label: "Next Track") { widget.command(.nextTrack) }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, ThawSpacing.gutter)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
 
@@ -130,10 +131,12 @@ final class NotchMediaWidget: NotchWidget {
             Button(action: action) {
                 Image(systemName: symbol)
                     .font(ThawType.symbol.weight(.medium))
-                    .frame(width: 30, height: 26)
-                    .contentShape(Rectangle())
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .thawRowHover(in: Circle())
             .foregroundStyle(.primary)
             .help(label)
             .accessibilityLabel(label)

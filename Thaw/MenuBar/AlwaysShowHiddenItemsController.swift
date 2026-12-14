@@ -26,7 +26,7 @@ final class AlwaysShowHiddenItemsController {
 
     init(
         activeDisplayID: @escaping () -> CGDirectDisplayID? = {
-            (NSScreen.screenWithActiveMenuBar ?? NSScreen.main)?.displayID
+            (NSScreen.activeMenuBarScreenOrMain)?.displayID
         },
         alwaysShow: @escaping (CGDirectDisplayID) -> Bool,
         usesThawBar: @escaping (CGDirectDisplayID) -> Bool,
@@ -61,7 +61,7 @@ final class AlwaysShowHiddenItemsController {
     }
 
     func observeDisplaySettings(
-        _ readConfigurations: @escaping () -> [String: DisplayThawBarConfiguration],
+        _ readConfigurations: @escaping () -> some Sendable,
         refreshControls: @escaping () -> Void
     ) {
         observationTask?.cancel()

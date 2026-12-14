@@ -5,6 +5,7 @@
 //  Copyright (Thaw) © 2026 Toni Förster
 //  Licensed under the GNU GPLv3
 
+import Algorithms
 import SwiftUI
 import ThawUI
 
@@ -18,8 +19,10 @@ struct HotkeysSettingsPane: View {
         let persistenceError = settings.lastPersistenceError
 
         // One tab per area, so a shortcut sits near its setting.
-        // Profiles has a tab only once a profile is saved.
-        let tabs = ShortcutsTab.allCases.filter { $0 != .profiles || !appState.profileManager.profiles.isEmpty }
+        let tabs = ShortcutsTab.offered(
+            hasProfiles: !appState.profileManager.profiles.isEmpty,
+            profilesOn: appState.profilesFeature.isOn
+        )
         ThawForm {
             SettingsPaneTabs(
                 selection: $tab,
@@ -52,6 +55,7 @@ struct HotkeysSettingsPane: View {
                     )
                 case .layout:
                     hotkeyRecorder(forAction: .toggleLayoutEditor)
+                    hotkeyRecorder(forAction: .toggleLayoutWindow)
                 case .thawBar:
                     hotkeyRecorder(forAction: .enableThawBar)
                 case .profiles:
@@ -82,30 +86,42 @@ struct HotkeysSettingsPane: View {
             HotkeyRecorder(hotkey: hotkey) {
                 switch action {
                 case .toggleHiddenSection:
-                    Text("Toggle the Hidden section")
+                    Text("Show or hide hidden items")
+                        .settingsSearchAnchor("hotkeys.toggleHiddenSection")
                 case .toggleAlwaysHiddenSection:
-                    Text("Toggle the Always Hidden section")
+                    Text("Show or hide Always Hidden items")
+                        .settingsSearchAnchor("hotkeys.toggleAlwaysHiddenSection")
                 case .toggleSwap:
                     Text("Swap shown and hidden items")
+                        .settingsSearchAnchor("hotkeys.toggleSwap")
                 case .searchMenuBarItems:
                     Text("Search menu bar items")
+                        .settingsSearchAnchor("hotkeys.searchMenuBarItems")
                 case .showItemHints:
                     Text("Open an item by letter")
+                        .settingsSearchAnchor("hotkeys.showItemHints")
                 case .revealSystemMenuBar:
                     Text("Reveal the menu bar")
+                        .settingsSearchAnchor("hotkeys.revealSystemMenuBar")
                 case .enableThawBar:
                     Text("Turn \(Constants.displayName) Bar on or off")
+                        .settingsSearchAnchor("hotkeys.enableThawBar")
                 case .toggleApplicationMenus:
-                    Text("Toggle application menus")
+                    Text("Hide or show app menus")
+                        .settingsSearchAnchor("hotkeys.toggleApplicationMenus")
                 case .toggleAutoRehide:
-                    Text("Toggle automatic rehiding")
+                    Text("Turn “Hide items again” on or off")
+                        .settingsSearchAnchor("hotkeys.toggleAutoRehide")
                 case .toggleZenMode:
                     Text("Toggle Zen Mode")
+                        .settingsSearchAnchor("hotkeys.toggleZenMode")
                 case .toggleLayoutEditor:
                     Text("Show Layout")
-                case .profileApply:
-                    EmptyView()
-                case .openMenuBarItem:
+                        .settingsSearchAnchor("hotkeys.toggleLayoutEditor")
+                case .toggleLayoutWindow:
+                    Text("Show Layout in a window")
+                        .settingsSearchAnchor("hotkeys.toggleLayoutWindow")
+                case .profileApply, .openMenuBarItem:
                     EmptyView()
                 }
             }
@@ -123,7 +139,8 @@ struct HotkeysSettingsPane: View {
 
     @ViewBuilder
     private func hotkeyRecorder(forSection name: MenuBarSection.Name) -> some View {
-        if appState.menuBarManager.section(withName: name)?.isEnabled == true {
+        // The saved setting, which the settings process has too. A section there never learns it.
+        if name != .alwaysHidden || appState.settings.layout.isAlwaysHiddenSectionEnabled {
             if case .hidden = name {
                 hotkeyRecorder(forAction: .toggleHiddenSection)
             } else if case .alwaysHidden = name {
@@ -151,36 +168,39 @@ private struct MenuBarItemHotkeyList: View {
                 Text("No menu bar items available")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 6)
+                    .padding(.top, ThawSpacing.compact)
             } else {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+                // One row per item, as System Settings lists apps: the name truncates before the recorder moves.
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows, id: \.id) { row in
-                        GridRow {
+                        HStack(spacing: ThawSpacing.inset) {
                             iconView(for: row)
-                                .gridColumnAlignment(.center)
-                            Text(row.name)
-                                .lineLimit(1)
-                                // Keep the spacer column from truncating it.
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundStyle(row.item != nil ? .primary : .secondary)
-                            Text(row.bundle)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            // Absorbs the slack, pushing the recorder to the trailing edge.
-                            Color.clear
-                                .frame(maxWidth: .infinity, maxHeight: 1)
+                            VStack(alignment: .leading, spacing: ThawSpacing.hairline) {
+                                Text(row.name)
+                                    .lineLimit(1)
+                                    .foregroundStyle(row.item != nil ? .primary : .secondary)
+                                Text(row.bundle)
+                                    .font(ThawType.detail)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             HotkeyRecorder(hotkey: row.hotkey) {
                                 EmptyView()
                             }
                         }
+                        .padding(.vertical, ThawSpacing.compact)
+                        if row.id != rows.last?.id {
+                            Divider()
+                        }
                     }
                 }
-                .padding(.top, 6)
+                .padding(.top, ThawSpacing.compact)
             }
         } label: {
             Text("Open menu bar items")
+                .settingsSearchAnchor("hotkeys.openMenuBarItems")
         }
         // The image cache runs live capture only while the list is expanded.
         .onChange(of: isExpanded, initial: true) { _, expanded in
@@ -195,7 +215,7 @@ private struct MenuBarItemHotkeyList: View {
         .task(id: isExpanded) {
             // Hidden sections are captured only on request, so prewarm them.
             guard isExpanded else { return }
-            await imageCache.recaptureNow(sections: MenuBarSection.Name.allCases)
+            await imageCache.captureForItemHotkeyList()
         }
     }
 
@@ -223,27 +243,22 @@ private struct MenuBarItemHotkeyList: View {
     }
 
     private func makeRows() -> [Row] {
-        var rows: [Row] = []
-        var seen = Set<String>()
-
         // By section, reversed so the rightmost item (the clock) comes first.
-        for section in MenuBarSection.Name.allCases {
-            for item in itemManager.managedItems(for: section).reversed()
-                where !item.isControlItem && item.sourcePID != nil
-            {
-                let id = item.uniqueIdentifier
-                guard let hotkey = menuBarManager.itemHotkeys[id], seen.insert(id).inserted else {
-                    continue
-                }
-                rows.append(Row(
-                    id: id,
+        var rows = MenuBarSection.Name.allCases
+            .flatMap { itemManager.managedItems(for: $0).reversed() }
+            .filter { !$0.isControlItem && $0.sourcePID != nil }
+            .uniqued(on: \.uniqueIdentifier)
+            .compactMap { item -> Row? in
+                guard let hotkey = menuBarManager.itemHotkeys[item.uniqueIdentifier] else { return nil }
+                return Row(
+                    id: item.uniqueIdentifier,
                     name: item.displayName,
                     bundle: item.tag.namespace.description,
                     item: item,
                     hotkey: hotkey
-                ))
+                )
             }
-        }
+        let seen = Set(rows.map(\.id))
 
         // Bound items whose app is not running, sorted for a stable order.
         let customNames = Defaults.dictionary(forKey: .menuBarItemCustomNames) as? [String: String] ?? [:]
@@ -289,7 +304,7 @@ private struct MenuBarItemHotkeyList: View {
 
     /// The bundle (namespace) component of an item identifier.
     private func bundle(forIdentifier identifier: String) -> String {
-        String(identifier.split(separator: ":").first ?? "")
+        MenuBarItemTag.persistentIdentifierParts(identifier)?.namespace ?? identifier
     }
 }
 
@@ -300,6 +315,12 @@ enum ShortcutsTab: CaseIterable, @MainActor ThawTab {
     case layout
     case thawBar
     case profiles
+
+    /// The tabs the page shows. Profiles has one only while Profiles is on, since
+    /// its shortcuts aren't listened for while it is off, and once a profile is saved.
+    static func offered(hasProfiles: Bool, profilesOn: Bool) -> [ShortcutsTab] {
+        allCases.filter { $0 != .profiles || (hasProfiles && profilesOn) }
+    }
 
     /// The tab holding a search result's section.
     init?(section: String) {
@@ -312,7 +333,7 @@ enum ShortcutsTab: CaseIterable, @MainActor ThawTab {
         }
     }
 
-    var title: LocalizedStringKey {
+    var title: LocalizedStringResource {
         switch self {
         case .visibility: SettingsNavigationIdentifier.visibility.localized
         case .menuBarItems: "Menu Bar Items"

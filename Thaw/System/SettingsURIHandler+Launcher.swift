@@ -7,6 +7,7 @@
 
 import Foundation
 import MenuBarModel
+import ThawUI
 
 // MARK: - Launcher Operations
 
@@ -18,11 +19,15 @@ extension SettingsURIHandler {
         var appearance: () -> SharedAppearance
         var profiles: () -> [ProfileMetadata]
         var activeProfileID: () -> UUID?
+        /// Whether the Profiles module is on; off, no profile is applied.
+        var profilesOn: () -> Bool
         var activateItem: (String) async -> MenuBarItemActivationOutcome
         /// Applies a saved profile and reports whether its layout half ran.
         var applyProfile: (UUID) async throws -> Bool
         /// Moves items as a drop in the Layout pane would; see LayoutBatchMoveExecutor.
         var moveItems: (LayoutBatchMove) async -> LayoutBatchMoveOutcome
+        /// The Thaw Bar's items as get-items, get-item-image and open-item reach them.
+        var thawBar: PartnerItemsEnvironment
     }
 
     /// Handles the launcher operations; the caller has already passed the whitelist gate.
@@ -69,6 +74,11 @@ extension SettingsURIHandler {
             }
         case .moveItem:
             response = await moveItemResponse(request.move, environment: environment, requestId: requestId)
+        case .getItems, .getItemImage, .openItem:
+            guard let thawBarResponse = await thawBarResponse(to: request, sender: sender, environment: environment.thawBar, requestId: requestId) else {
+                return
+            }
+            response = thawBarResponse
         }
 
         deliverLauncherResponse(response, for: request, requestId: requestId, recipient: sender)
@@ -85,7 +95,7 @@ extension SettingsURIHandler {
             listItemsResponse(environment: environment, requestId: requestId)
         case .getAppearance:
             LauncherURIResponse.success(environment.appearance(), operation: .getAppearance, requestId: requestId)
-        case .listProfiles, .activateItem, .applyProfile, .moveItem:
+        case .listProfiles, .activateItem, .applyProfile, .moveItem, .getItems, .getItemImage, .openItem:
             listProfilesResponse(environment: environment, requestId: requestId)
         }
     }
@@ -115,14 +125,17 @@ extension SettingsURIHandler {
     ) -> [LauncherURIPayload.Item] {
         items
             .filter(\.isUserActionable)
-            .map { item in
-                LauncherURIPayload.Item(
-                    id: item.uniqueIdentifier,
-                    name: MenuBarItemDisplayName.displayName(for: item),
-                    section: section(item).rawValue,
-                    bundleId: (item.sourceApplication ?? item.owningApplication)?.bundleIdentifier
-                )
-            }
+            .map { launcherItem($0, in: section($0)) }
+    }
+
+    /// An item as list-items and get-items name it.
+    static func launcherItem(_ item: MenuBarItem, in section: MenuBarSection.Name) -> LauncherURIPayload.Item {
+        LauncherURIPayload.Item(
+            id: item.uniqueIdentifier,
+            name: MenuBarItemDisplayName.displayName(for: item),
+            section: section.rawValue,
+            bundleId: (item.sourceApplication ?? item.owningApplication)?.bundleIdentifier
+        )
     }
 
     private static func listProfilesResponse(environment: LauncherEnvironment, requestId: String) -> [String: Any] {
@@ -152,7 +165,9 @@ extension SettingsURIHandler {
         requestId: String
     ) async -> [String: Any] {
         let outcome: LauncherProfileApplyOutcome
-        if let profileID = UUID(uuidString: identifier), environment.profiles().contains(where: { $0.id == profileID }) {
+        if !environment.profilesOn() {
+            outcome = .profilesOff
+        } else if let profileID = UUID(uuidString: identifier), environment.profiles().contains(where: { $0.id == profileID }) {
             do {
                 outcome = try await environment.applyProfile(profileID) ? .applied : .appliedWithoutLayout
             } catch {
@@ -231,13 +246,15 @@ extension SettingsURIHandler.LauncherEnvironment {
             },
             profiles: { appState.profileManager.profiles },
             activeProfileID: { appState.profileManager.activeProfileID },
+            profilesOn: { ProfilesFeature.isOnInDefaults },
             activateItem: { await appState.itemManager.activateItem(withIdentifier: $0) },
             applyProfile: { profileID in
                 let manager = appState.profileManager
                 try await manager.applyProfileAwaitingLayout(id: profileID, to: appState)
                 return !manager.layoutDidNotRun
             },
-            moveItems: { await LayoutBatchMoveExecutor(appState: appState, verifiesBar: true).run($0) }
+            moveItems: { await LayoutBatchMoveExecutor(appState: appState, verifiesBar: true).run($0) },
+            thawBar: PartnerItemsEnvironment(appState: appState)
         )
     }
 }

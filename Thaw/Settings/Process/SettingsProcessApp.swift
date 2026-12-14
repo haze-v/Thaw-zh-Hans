@@ -20,7 +20,19 @@ struct SettingsProcessApp: App {
         WindowActionBridge(registerWindowActions: delegate.appState.registerWindowActions)
         SettingsWindow(appState: delegate.appState)
         WhatsNewWindow(appState: delegate.appState)
+        PermissionsWindow(appState: delegate.appState)
         AcknowledgementsWindow(appState: delegate.appState)
+    }
+}
+
+extension SettingsProcessApp {
+    /// What this process sets up on its own AppState, which never launches: the stored settings, and notifications,
+    /// which Privacy asks for from here. macOS keys the grant by bundle, so it covers the app too.
+    @MainActor
+    static func prepare(_ appState: AppState) {
+        appState.settings.loadStoredValues()
+        // The update check goes to the app: this process's updater forwards it.
+        appState.userNotificationManager.performSetup(checkForUpdates: { [weak appState] in appState?.updatesManager.checkForUpdates() })
     }
 }
 
@@ -39,15 +51,25 @@ private final class SettingsProcessDelegate: NSObject, NSApplicationDelegate {
                 appState.updatesManager.canCheckForUpdates = canCheck
                 appState.updatesManager.lastUpdateCheckDate = lastCheck
             },
-            terminate: { NSApp.terminate(nil) }
+            terminate: { NSApp.terminate(nil) },
+            showWindow: { [appState] target in
+                NSApp.activate()
+                appState.openSettingsProcessWindow(target)
+            },
+            // The hand-over starts from a click in Settings, so its window is the main one.
+            settingsFrame: { NSApp.mainWindow?.frame },
+            isSettingsShown: { [appState] in appState.navigationState.isSettingsPresented },
+            isSimpleMode: { [appState] in appState.settings.general.simpleMode },
+            features: SettingsLinkFeatures.child(appState)
         )
     )
     private let appPID = getppid()
 
     override init() {
         super.init()
-        appState.settings.loadStoredValues()
+        SettingsProcessApp.prepare(appState)
         session.selectLaunchPane(in: ProcessInfo.processInfo.arguments)
+        SettingsRemote.current = SettingsRemote { [weak self] in self?.session.send($0) }
         appState.updatesManager.forwardCheck = { [weak self] in
             // The updater's windows belong to the app, which may only come forward if this process lets it.
             if let app = self.flatMap({ NSRunningApplication(processIdentifier: $0.appPID) }) {
@@ -63,7 +85,13 @@ private final class SettingsProcessDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         // The app writes to standard input. When it closes, the app has gone, and so does this process.
         session.start(input: .standardInput, output: .standardOutput, onClose: { exit(0) })
-        appState.openWindow(.settings)
+        if let target = SettingsProcessRoute.launchPane(in: ProcessInfo.processInfo.arguments),
+           SettingsProcessRoute.windowTargets.contains(target)
+        {
+            appState.openSettingsProcessWindow(target)
+        } else {
+            appState.openWindow(.settings)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {

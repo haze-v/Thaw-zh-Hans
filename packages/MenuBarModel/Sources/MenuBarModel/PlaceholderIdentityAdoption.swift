@@ -43,11 +43,8 @@ public enum PlaceholderIdentityAdoption {
         var titles: [String: [String]] = [:]
         for section in barOrder {
             for identifier in (order[section.rawValue] ?? []).map(MenuBarItemTag.canonicalPersistentIdentifier) {
-                // A bundle ID never contains a colon, so the first one ends it.
-                guard let separator = identifier.firstIndex(of: ":") else { continue }
-                let bundleID = String(identifier[..<separator])
-                let title = String(identifier[identifier.index(after: separator)...])
-                guard MenuBarItemTag.hasMultilineStatusTitles(bundleID), !title.isEmpty, title.wholeMatch(of: /.+:\d+/) == nil, !isPlaceholderTitle(title, bundleID: bundleID), !(titles[bundleID] ?? []).contains(title)
+                guard let (bundleID, title) = MenuBarItemTag.persistentIdentifierParts(identifier) else { continue }
+                guard MenuBarItemTag.hasMultilineStatusTitles(bundleID), !title.isEmpty, !MenuBarItemTag.hasInstanceSuffix(title), !isPlaceholderTitle(title, bundleID: bundleID), !(titles[bundleID] ?? []).contains(title)
                 else { continue }
                 titles[bundleID, default: []].append(title)
             }
@@ -57,7 +54,7 @@ public enum PlaceholderIdentityAdoption {
 
     /// Whether an item answered under a placeholder name that a saved title could stand for.
     public static func hasPlaceholderIdentity(_ item: MenuBarItem) -> Bool {
-        guard case let .string(bundleID) = item.tag.namespace, !item.isControlItem else { return false }
+        guard let bundleID = item.tag.namespace.bundleIdentifier, !item.isControlItem else { return false }
         return MenuBarItemTag.hasMultilineStatusTitles(bundleID) && isPlaceholderTitle(item.tag.title, bundleID: bundleID)
     }
 
@@ -73,7 +70,7 @@ public enum PlaceholderIdentityAdoption {
             var placeholders: [Int] = []
             var answered = Set<String>()
             for (index, item) in items.enumerated() {
-                guard case let .string(itemBundleID) = item.tag.namespace, itemBundleID == bundleID else { continue }
+                guard let itemBundleID = item.tag.namespace.bundleIdentifier, itemBundleID == bundleID else { continue }
                 if hasPlaceholderIdentity(item) {
                     placeholders.append(index)
                 } else {

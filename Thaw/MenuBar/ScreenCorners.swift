@@ -13,15 +13,15 @@ import Observation
 /// Panels ignore the mouse, join all Spaces and fullscreen apps, and are excluded from screenshots and Thaw captures.
 @MainActor
 final class ScreenCorners {
-    private weak var appState: AppState?
+    private var appearance: AppearanceSettings?
     private var panels: [NSPanel] = []
     private var observationTask: Task<Void, Never>?
     private var displayObservation: AnyCancellable?
 
-    func performSetup(with appState: AppState, displaySettlements: some Publisher<EnvironmentChange, Never>) {
-        self.appState = appState
-        observationTask = Task { @MainActor [weak self, general = appState.settings.general] in
-            for await _ in Observations({ (general.roundScreenCorners, general.screenCornerRadius) }) {
+    func performSetup(appearance: AppearanceSettings, displaySettlements: some Publisher<EnvironmentChange, Never>) {
+        self.appearance = appearance
+        observationTask = Task { @MainActor [weak self, appearance] in
+            for await _ in Observations({ (appearance.roundScreenCorners, appearance.screenCornerRadius) }) {
                 self?.reconcile()
             }
         }
@@ -34,8 +34,8 @@ final class ScreenCorners {
 
     private func reconcile() {
         removePanels()
-        guard let general = appState?.settings.general, general.roundScreenCorners else { return }
-        let radius = CGFloat(general.screenCornerRadius)
+        guard let appearance, appearance.roundScreenCorners else { return }
+        let radius = CGFloat(appearance.screenCornerRadius)
         for screen in NSScreen.screens {
             for corner in Corner.allCases {
                 panels.append(makePanel(corner, radius: radius, on: screen))

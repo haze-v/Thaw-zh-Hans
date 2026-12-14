@@ -10,20 +10,20 @@ Thaw ships with no shortcuts set. You choose the keys.
 
 | Action | Thaw 2 | Thaw 3 |
 |---|---|---|
-| Toggle the Hidden section | Yes | Yes |
-| Toggle the Always Hidden section | Yes | Yes |
+| Show or hide hidden items | Yes | Yes |
+| Show or hide Always Hidden items | Yes | Yes |
 | Search menu bar items | Yes | Yes |
 | Turn the Thaw Bar on or off | Yes | Yes |
-| Toggle application menus | Yes | Yes |
+| Hide or show app menus | Yes | Yes |
 | Apply a profile | Yes | Yes |
 | Open one item's menu | Yes | Yes |
 | Swap shown and hidden items | | Yes |
-| Toggle automatic rehiding | | Yes |
+| Turn "Hide items again" on or off | | Yes |
 | Toggle Zen Mode | | Yes |
 | Open an item by letter | | Yes |
-| Show Thaw Bar Only items | | Yes |
 | Reveal the menu bar | | Yes |
 | Show Layout | | Yes |
+| Show Layout in a window | | Yes |
 
 A few keys are fixed, and work while Thaw's own menu is open. **⌘,** opens Settings. In Thaw 3, **⌘Q** quits and **⌥⌘Q** restarts.
 
@@ -79,6 +79,7 @@ The [URL schemes](URI_SCHEMES.md) page covers Thaw 2. Thaw 3 also answers these:
 | `thaw://toggle-swap` | Swaps shown and hidden items |
 | `thaw://toggle-zen-mode` | Turns Zen Mode on or off |
 | `thaw://toggle-layout-editor` | Opens or closes the quick layout editor, without opening Settings |
+| `thaw://toggle-layout-window` | Opens the Layout window, or closes it when it is in front |
 | `thaw://item-hints` | Shows or hides the letters for opening an item by letter |
 
 Run one from Terminal to try it:

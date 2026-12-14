@@ -9,6 +9,7 @@ import AsyncAlgorithms
 import Cocoa
 import Combine
 import MenuBarModel
+import ThawAXProvider
 
 // MARK: - ControlItem
 
@@ -111,7 +112,7 @@ final class ControlItem: NSObject {
 
     /// Tasks backing the settings-observation reactions in
     /// observeSettings(appState:). GeneralSettings and
-    /// AdvancedSettings are @Observable (not Combine
+    /// LayoutSettings are @Observable (not Combine
     /// ObservableObjects), so their property changes are observed via the
     /// Observations async sequence instead of $property publishers.
     private var showThawIconObservationTask: Task<Void, Never>?
@@ -239,12 +240,12 @@ extension ControlItem {
 
             // The WindowServer no longer exposes individual menu bar item
             // windows, so Thaw enumerates items through the Accessibility tree
-            // (see MenuBarItemAXProvider). AX does not surface a status item's
-            // autosave name, so the control item's stable identifier is
-            // published as the accessibility identifier instead, that is what
-            // lets the enumerator recognize Thaw's own items and match them to
-            // their tag.
+            // (see MenuBarItemAXProvider), which doesn't surface a status item's
+            // autosave name. The stable identifier is published as the
+            // accessibility identifier instead, and Thaw recognizes its own
+            // items by it. The label is only the name VoiceOver reads.
             button.setAccessibilityIdentifier(controlItem.identifier.rawValue)
+            button.setAccessibilityLabel(controlItem.identifier.accessibilityName)
         }
 
         deinit {
@@ -305,14 +306,6 @@ extension ControlItem {
         /// The raw value of NSControl.Event.primaryActionTriggered.
         private static let primaryActionTriggered: UInt = 1 << 13
 
-        private typealias AddTarget = @convention(c) (
-            AnyObject,
-            Selector,
-            AnyObject?,
-            Selector,
-            UInt
-        ) -> Void
-
         /// Registers action for primary activation, reporting whether the
         /// runtime accepted the registration.
         @MainActor
@@ -351,6 +344,14 @@ extension ControlItem {
         }
     }
 }
+
+private typealias AddTarget = @convention(c) (
+    AnyObject,
+    Selector,
+    AnyObject?,
+    Selector,
+    UInt
+) -> Void
 
 // MARK: - Re-publishing
 
@@ -462,25 +463,11 @@ extension ControlItem {
         }
     }
 
-    /// Why the visible item stays out of the bar once the ladder is spent.
-    nonisolated enum PlacementBlock: Equatable {
-        /// macOS has Thaw switched off in its menu bar settings, which no
-        /// re-register can change.
-        case deniedBySystem
-        /// The item never landed and the switch could not be read.
-        case unknown
-    }
-
-    /// The block for what Control Center's switch reads. Pure, so the rule is
-    /// testable without the app list.
-    static nonisolated func placementBlock(systemAllowsThaw: Bool?) -> PlacementBlock {
-        systemAllowsThaw == false ? .deniedBySystem : .unknown
-    }
-
     /// Records why the item is still missing and returns it.
     @discardableResult
     private func notePlacementBlocked() -> PlacementBlock {
-        let block = Self.placementBlock(systemAllowsThaw: MenuBarAllowState.ofThaw())
+        let block = Self.placementBlock(systemAllowsThaw: MenuBarAllowState.ofThaw(), overflowArrowFrames: MenuBarItemAXProvider.nativeOverflowControlFramesCachedOnly(on: nil))
+        Self.refreshMenuBarFullness()
         if placementBlock != block {
             placementBlock = block
             if block == .deniedBySystem {
@@ -523,6 +510,8 @@ extension ControlItem {
             return
         }
         lastOffBandEscalation = now
+        // Asked on every rung, so the first reading is in by the time the ladder is spent.
+        Self.refreshMenuBarFullness()
 
         // Switched off in System Settings: no rung can seat the item, so only the switch is watched.
         if MenuBarAllowState.ofThaw() == false {
@@ -759,7 +748,7 @@ extension ControlItem {
 
     /// Whether a measured frame means the item never landed; judged by the screens, as a display left of the main one has negative x.
     static func isDegenerateMenuBarFrame(_ frame: CGRect, screenFrames: [CGRect] = NSScreen.screens.map(\.frame)) -> Bool {
-        frame.width <= 0 || frame.height <= 0 || frame.origin.x == -1 || !(screenFrames.isEmpty || screenFrames.contains { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) })
+        frame.width <= 0 || frame.height <= 0 || frame.origin.x == -1 || !(screenFrames.isEmpty || screenFrames.contains { $0.contains(frame.center) })
     }
 
     /// Tracks the settings that change how this control item looks or whether it
@@ -780,7 +769,7 @@ extension ControlItem {
         AnyCancellable { dragTask.cancel() }
             .store(in: &cancellables)
 
-        // GeneralSettings and AdvancedSettings are @Observable, so
+        // The settings models are @Observable, so
         // their properties are watched via Observations sequences rather
         // than the old $property Combine projections. Each sequence
         // delivers the current value first, matching the old subscriptions'
@@ -815,10 +804,10 @@ extension ControlItem {
             // enableAlwaysHiddenSection setting (an Observations sequence) both
             // re-derive the same add/remove decision, so a section switched on
             // while the item is absent still brings it back.
-            let advancedSettings = appState.settings.advanced
+            let layoutSettings = appState.settings.layout
             let reactToAlwaysHiddenSectionState: () -> Void = { [weak self] in
                 guard let self else { return }
-                if advancedSettings.enableAlwaysHiddenSection {
+                if layoutSettings.enableAlwaysHiddenSection {
                     addToMenuBar()
                 } else {
                     removeFromMenuBar()
@@ -834,7 +823,7 @@ extension ControlItem {
 
             alwaysHiddenSectionObservationTask?.cancel()
             alwaysHiddenSectionObservationTask = Task { @MainActor in
-                let changes = Observations { advancedSettings.enableAlwaysHiddenSection }
+                let changes = Observations { layoutSettings.enableAlwaysHiddenSection }
                 for await _ in changes {
                     reactToAlwaysHiddenSectionState()
                 }
@@ -845,11 +834,11 @@ extension ControlItem {
         }
 
         if isSectionDivider {
-            let advancedSettings = appState.settings.advanced
+            let layoutSettings = appState.settings.layout
             sectionDividerStyleObservationTask?.cancel()
             sectionDividerStyleObservationTask = Task { @MainActor [weak self] in
                 let changes = Observations {
-                    (advancedSettings.sectionDividerStyle, advancedSettings.customSectionDividerImage, advancedSettings.customSectionDividerIsTemplate)
+                    (layoutSettings.sectionDividerStyle, layoutSettings.customSectionDividerImage, layoutSettings.customSectionDividerIsTemplate)
                 }
                 for await _ in changes {
                     guard let self else { return }
@@ -933,7 +922,7 @@ extension ControlItem {
         button.isEnabled = true
         button.alphaValue = 1
         button.appearsDisabled = false
-        button.image = image
+        button.image = OwnStatusItemSpacing.padded(image)
     }
 
     /// The icon image for the current hiding state.
@@ -982,7 +971,7 @@ extension ControlItem {
                 isDragging: appState.isDraggingMenuBarItem,
                 revealedSection: revealed
             )
-            collapseStatusItem(toWidth: keepsSliver ? 3 : 0)
+            collapseStatusItem(toWidth: keepsSliver ? 3 : OwnStatusItemSpacing.collapsedDividerLength)
             button.appearsDisabled = true
             button.isHighlighted = false
 
@@ -1236,11 +1225,9 @@ extension ControlItem {
         return true
     }
 
-    /// Whether the width nudge must be held off: the fixed reflow-settle window
-    /// or an in-flight reveal/hide transition (see
-    /// MenuBarManager.shouldSuppressMenuBarAgentNudge).
+    /// Whether the width nudge must be held off: the reveal reflow window or an in-flight reveal/hide transition.
     private var shouldSuppressPositionNudge: Bool {
-        appState?.menuBarManager.shouldSuppressMenuBarAgentNudge == true
+        appState?.menuBarManager.barSettling.hold(for: .agentNudge) != nil
     }
 }
 
@@ -1331,13 +1318,13 @@ extension ControlItem {
             identifier: identifier,
             modifierFlags: modifierFlags,
             clickCount: clickCount,
-            usesDoubleClick: configuration.isAlwaysHiddenSectionEnabled,
+            usesDoubleClick: configuration.usesIconDoubleClickForAlwaysHidden,
             usesOptionClick: configuration.isAlwaysHiddenSectionEnabled
         )
 
         switch intent {
         case .toggleSection:
-            toggleOwnSectionOrSwap(menuBarManager: menuBarManager)
+            performPlainClick(menuBarManager: menuBarManager)
         case .showAlwaysHidden:
             if let alwaysHidden = menuBarManager.section(withName: .alwaysHidden), alwaysHidden.isEnabled {
                 alwaysHidden.show()
@@ -1353,16 +1340,16 @@ extension ControlItem {
         }
     }
 
-    /// Toggles the section this control item belongs to, if it is enabled.
-    /// A plain click on the Thaw icon swaps Visible and Hidden when the user
-    /// asked for that, and otherwise reveals or hides the section as always.
-    /// Dividers never swap.
-    private func toggleOwnSectionOrSwap(menuBarManager: MenuBarManager) {
-        if identifier == .visible, configuration.swapOnThawIconClick {
-            menuBarManager.toggleSwap()
-            return
+    /// Does what a plain click asks for. The Thaw icon can swap or open Search
+    /// instead, when the user asked for that; a divider always reveals or
+    /// hides its section.
+    private func performPlainClick(menuBarManager: MenuBarManager) {
+        let swaps = configuration.swapOnThawIconClick, searches = configuration.searchOnThawIconClick
+        switch Self.plainClickAction(identifier: identifier, swapsOnClick: swaps, searchesOnClick: searches) {
+        case .toggleSection: toggleOwnSection(menuBarManager: menuBarManager)
+        case .swap: menuBarManager.toggleSwap()
+        case .toggleSearch: menuBarManager.searchPanel.toggleForThawIconClick()
         }
-        toggleOwnSection(menuBarManager: menuBarManager)
     }
 
     private func toggleOwnSection(menuBarManager: MenuBarManager) {
@@ -1399,14 +1386,14 @@ extension ControlItem {
             location: NSEvent.mouseLocation,
             modifiers: NSEvent.modifierFlags,
             interval: NSEvent.doubleClickInterval,
-            enabled: identifier == .visible && configuration.isAlwaysHiddenSectionEnabled
+            enabled: identifier == .visible && configuration.usesIconDoubleClickForAlwaysHidden
         )
         diagLog.debug("PrimaryActivationTrace: reportedClickCount=\(event?.clickCount ?? 0), resolvedClickCount=\(clickCount)")
         let intent = Self.menuBarAgentPrimaryActionIntent(
             identifier: identifier,
             modifierFlags: modifierFlags,
             clickCount: clickCount,
-            usesDoubleClick: configuration.isAlwaysHiddenSectionEnabled,
+            usesDoubleClick: configuration.usesIconDoubleClickForAlwaysHidden,
             usesOptionClick: configuration.isAlwaysHiddenSectionEnabled,
             diagLog: diagLog
         )
@@ -1416,7 +1403,7 @@ extension ControlItem {
         let menuBarManager = appState.menuBarManager
         switch intent {
         case .toggleSection:
-            toggleOwnSectionOrSwap(menuBarManager: menuBarManager)
+            performPlainClick(menuBarManager: menuBarManager)
         case .showAlwaysHidden:
             guard let alwaysHidden = menuBarManager.section(withName: .alwaysHidden), alwaysHidden.isEnabled else {
                 logUnavailableAlwaysHiddenSection(for: "showAlwaysHidden", menuBarManager: menuBarManager)
@@ -1455,10 +1442,6 @@ extension ControlItem {
 extension ControlItem {
     /// Presents the control item's menu beneath the status item.
     private func showMenu() {
-        if let panel = appState?.controlItemPanel, panel.isEnabled {
-            panel.toggle(anchor: statusItem.button, fallbackPoint: MouseHelpers.locationAppKit)
-            return
-        }
         guard let menu = menuController?.makeMenu() else {
             return
         }
@@ -1471,10 +1454,6 @@ extension ControlItem {
     /// through the remotely hosted status button, so the menu has to be raised
     /// at the point the HID event reported.
     func showContextMenu(at point: CGPoint) {
-        if let panel = appState?.controlItemPanel, panel.isEnabled {
-            panel.toggle(anchor: statusItem.button, fallbackPoint: point)
-            return
-        }
         guard let menu = menuController?.makeMenu() else {
             return
         }

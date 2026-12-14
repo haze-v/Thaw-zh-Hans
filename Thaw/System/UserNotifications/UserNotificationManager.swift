@@ -12,20 +12,23 @@ import UserNotifications
 @MainActor
 final class UserNotificationManager: NSObject {
     private let diagLog = DiagLog(category: "UserNotificationManager")
-    private(set) weak var appState: AppState?
+    private var checkForUpdates: () -> Void = {}
     private var activationTask: Task<Void, Never>?
 
     /// Whether a notification Thaw posts can show an alert, read at setup and each time
     /// Thaw becomes active. Optimistic until the first read returns.
     private(set) var canAlert = true
 
+    let permission = NotificationPermission()
+
     var notificationCenter: UNUserNotificationCenter {
         .current()
     }
 
-    func performSetup(with appState: AppState) {
-        self.appState = appState
+    func performSetup(checkForUpdates: @escaping () -> Void) {
+        self.checkForUpdates = checkForUpdates
         notificationCenter.delegate = self
+        permission.request = { [weak self] in self?.requestAuthorization() }
         refreshAlertPermission()
         activationTask?.cancel()
         activationTask = NotificationCenter.default.eventsTask(named: NSApplication.didBecomeActiveNotification) { [weak self] in
@@ -33,11 +36,12 @@ final class UserNotificationManager: NSObject {
         }
     }
 
-    private func refreshAlertPermission() {
+    func refreshAlertPermission() {
         Task {
             let settings = await notificationCenter.notificationSettings()
-            canAlert = [.authorized, .provisional].contains(settings.authorizationStatus)
-                && settings.alertSetting == .enabled
+            let authorization = NotificationAuthorization(status: settings.authorizationStatus, alertSetting: settings.alertSetting)
+            canAlert = authorization == .allowed
+            permission.update(authorization)
         }
     }
 
@@ -49,6 +53,7 @@ final class UserNotificationManager: NSObject {
             } catch {
                 diagLog.error("Failed to request notification authorization: \(error)")
             }
+            refreshAlertPermission()
         }
     }
 
@@ -85,16 +90,12 @@ extension UserNotificationManager: @MainActor UNUserNotificationCenterDelegate {
             completionHandler()
         }
 
-        guard let appState else {
-            return
-        }
-
         switch UserNotificationIdentifier(rawValue: response.notification.request.identifier) {
         case .updateCheck:
             guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else {
                 break
             }
-            appState.updatesManager.checkForUpdates()
+            checkForUpdates()
         case .hotkeyToggleFeedback:
             break
         case nil:

@@ -8,6 +8,7 @@
 import Cocoa
 import MenuBarModel
 import ThawAXCore
+import ThawAXProvider
 
 /// Diagnose stable item keys by recording raw AXExtrasMenuBar identity attributes in local JSON; no network upload.
 /// thaw://dump-items?callback=<url> writes to ~/Library/Logs/Thaw/ and returns only a path and per-app summary
@@ -33,6 +34,9 @@ enum ItemEnumerationDump {
         let childCount: Int
         /// Child identity attributes for containers that publish none.
         let innerAttributes: [Inner]?
+        /// The AXPosition and AXSize frame the AX helper keeps for an item without AXFrame, which the
+        /// in-process walk skips. Nil when both walks read the same frame.
+        var helperFrame: HelperFrame?
 
         struct Inner: Codable {
             let role: String?
@@ -53,6 +57,9 @@ enum ItemEnumerationDump {
         let timestamp: String
         let apps: [DumpedApp]
         let discovery: [DiscoveryResult]?
+        /// Where MenuBarAgent draws the items, one entry per bar. Nil when it could not be read,
+        /// and in reports written before this was recorded.
+        let drawnBars: [DrawnBar]?
     }
 
     struct DiscoveryResult: Codable {
@@ -89,49 +96,7 @@ enum ItemEnumerationDump {
                 continue
             }
 
-            // Match production's per-app screen-x occurrence order; read each frame only once.
-            let frames = children.map { AXHelpers.frame(for: $0) }
-            let xOrder = children.indices.sorted { lhs, rhs in
-                (frames[lhs]?.minX ?? .infinity) < (frames[rhs]?.minX ?? .infinity)
-            }
-
-            var items: [DumpedItem] = []
-            for (occurrence, childIndex) in xOrder.enumerated() {
-                let child = children[childIndex]
-                let frame = frames[childIndex] ?? .zero
-                let innerChildren = AXHelpers.children(for: child)
-
-                let inner = innerChildren.map { element in
-                    let attributes = AXHelpers.descendantAttributes(for: element)
-                    return DumpedItem.Inner(
-                        role: attributes.role,
-                        title: attributes.title?.trimmed,
-                        identifier: attributes.identifier?.trimmed,
-                        description: attributes.accessibilityDescription?.trimmed,
-                        help: AXHelpers.help(for: element)?.trimmed
-                    )
-                }
-
-                items.append(
-                    DumpedItem(
-                        index: childIndex,
-                        occurrence: occurrence,
-                        role: AXHelpers.roleString(for: child),
-                        title: AXHelpers.title(for: child)?.trimmed,
-                        identifier: AXHelpers.identifier(for: child)?.trimmed,
-                        description: AXHelpers.description(for: child)?.trimmed,
-                        help: AXHelpers.help(for: child)?.trimmed,
-                        valueDescription: AXHelpers.valueDescription(for: child)?.trimmed,
-                        stringValue: AXHelpers.stringValue(for: child)?.trimmed,
-                        frameX: frame.minX,
-                        frameY: frame.minY,
-                        frameWidth: frame.width,
-                        frameHeight: frame.height,
-                        childCount: innerChildren.count,
-                        innerAttributes: inner.isEmpty ? nil : inner
-                    )
-                )
-            }
+            let items = dumpedItems(of: children)
 
             dumpedApps.append(
                 DumpedApp(
@@ -142,8 +107,55 @@ enum ItemEnumerationDump {
             )
         }
 
-        let report = Report(timestamp: ISO8601DateFormatter().string(from: Date()), apps: dumpedApps, discovery: discovery)
+        let report = Report(timestamp: ISO8601DateFormatter().string(from: Date()), apps: dumpedApps, discovery: discovery, drawnBars: readDrawnBars())
 
+        guard let fileURL = write(report) else {
+            return nil
+        }
+
+        diagLog.info("dump: \(dumpedApps.reduce(0) { $0 + $1.items.count }) item(s) across \(dumpedApps.count) app(s), \(helperFramedCount(dumpedApps)) framed only by the AX helper → \(fileURL.path)")
+        return fileURL
+    }
+
+    private static func dumpedItems(of children: [AXElement]) -> [DumpedItem] {
+        // Match production's per-app screen-x occurrence order; read each frame only once.
+        let frames = children.map { AXHelpers.frame(for: $0) }
+        let xOrder = children.indices.sorted { lhs, rhs in
+            (frames[lhs]?.minX ?? .infinity) < (frames[rhs]?.minX ?? .infinity)
+        }
+
+        var items: [DumpedItem] = []
+        for (occurrence, childIndex) in xOrder.enumerated() {
+            let child = children[childIndex]
+            let frame = frames[childIndex] ?? .zero
+            let innerChildren = AXHelpers.children(for: child)
+            let inner = innerChildren.map(innerAttributes(of:))
+
+            items.append(
+                DumpedItem(
+                    index: childIndex,
+                    occurrence: occurrence,
+                    role: AXHelpers.roleString(for: child),
+                    title: AXHelpers.title(for: child)?.trimmed,
+                    identifier: AXHelpers.identifier(for: child)?.trimmed,
+                    description: AXHelpers.description(for: child)?.trimmed,
+                    help: AXHelpers.help(for: child)?.trimmed,
+                    valueDescription: AXHelpers.valueDescription(for: child)?.trimmed,
+                    stringValue: AXHelpers.stringValue(for: child)?.trimmed,
+                    frameX: frame.minX,
+                    frameY: frame.minY,
+                    frameWidth: frame.width,
+                    frameHeight: frame.height,
+                    childCount: innerChildren.count,
+                    innerAttributes: inner.isEmpty ? nil : inner,
+                    helperFrame: helperFrame(of: child, appFrame: frames[childIndex])
+                )
+            )
+        }
+        return items
+    }
+
+    private static func write(_ report: Report) -> URL? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(report) else {
@@ -166,10 +178,19 @@ enum ItemEnumerationDump {
             diagLog.error("dump: write failed: \(error.localizedDescription)")
             return nil
         }
-
-        let totalItems = dumpedApps.reduce(0) { $0 + $1.items.count }
-        diagLog.info("dump: \(totalItems) item(s) across \(dumpedApps.count) app(s) → \(fileURL.path)")
+        pruneDumps(in: directory)
         return fileURL
+    }
+
+    private static func innerAttributes(of element: AXElement) -> DumpedItem.Inner {
+        let attributes = AXHelpers.descendantAttributes(for: element)
+        return DumpedItem.Inner(
+            role: attributes.role,
+            title: attributes.title?.trimmed,
+            identifier: attributes.identifier?.trimmed,
+            description: attributes.accessibilityDescription?.trimmed,
+            help: AXHelpers.help(for: element)?.trimmed
+        )
     }
 
     /// Sends the dump's path and summary to a callback that deliverableCallback accepted, with the app it confirmed.

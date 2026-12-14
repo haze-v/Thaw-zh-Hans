@@ -5,6 +5,7 @@
 //  Copyright (Thaw) © 2026 Toni Förster
 //  Licensed under the GNU GPLv3
 
+import Algorithms
 import AsyncAlgorithms
 import Cocoa
 import Combine
@@ -12,7 +13,8 @@ import MenuBarModel
 
 /// The view that arranges one section's item views inside the layout editor.
 ///
-/// Places subviews by frame in one left-to-right sweep and publishes the extent
+/// Places subviews by frame in one left-to-right sweep, wrapped onto rows when
+/// rowWidth is set, and publishes the extent
 /// through two size pins, so reorders animate per view while the stack still
 /// sees a defined size.
 final class LayoutBarContainer: NSView {
@@ -80,6 +82,18 @@ final class LayoutBarContainer: NSView {
             rebuildViews()
         }
     }
+
+    /// The room a row has when the bar wraps its items onto several rows; nil keeps them on one.
+    var rowWidth: CGFloat? {
+        didSet {
+            guard oldValue != rowWidth else { return }
+            animatesNextLayoutPass = false
+            reflowViews()
+        }
+    }
+
+    /// Where the last layout pass put each arranged view, by index.
+    private(set) var flow = LayoutBarRowFlow(widths: [], leads: [], rowHeight: 0, rowWidth: nil)
 
     /// The item views this container positions, in the order they are drawn.
     ///
@@ -177,11 +191,11 @@ final class LayoutBarContainer: NSView {
 
             // These settings are @Observable, so they are observed separately
             // and rerun the same re-arrangement.
-            let advancedSettings = appState.settings.advanced
+            let layoutSettings = appState.settings.layout
             advancedSettingsObservationTask?.cancel()
             advancedSettingsObservationTask = Task { @MainActor [weak self] in
                 let changes = Observations {
-                    (advancedSettings.enableAlwaysHiddenSection, advancedSettings.enableExperimentalSystemItemHiding)
+                    (layoutSettings.enableAlwaysHiddenSection, layoutSettings.enableExperimentalSystemItemHiding)
                 }
                 for await _ in changes {
                     guard let self else { return }
@@ -372,32 +386,38 @@ final class LayoutBarContainer: NSView {
             uniquingKeysWith: { first, _ in first }
         )
         let clusterLeaders = Set(clusters.compactMap(\.memberIndices.first))
+        let flow = LayoutBarRowFlow(
+            widths: arrangedViews.map(\.bounds.width),
+            leads: arrangedViews.indices.map { clusterLeaders.contains($0) ? GroupChrome.handleReservation : 0 },
+            rowHeight: rowHeight,
+            rowWidth: rowWidth
+        )
+        self.flow = flow
 
-        var sweepX: CGFloat = 0
         for (index, arranged) in arrangedViews.enumerated() {
-            let placed: NSView
+            let slides: Bool
             if subviews.contains(arranged) {
-                placed = animatesNextLayoutPass ? arranged.animator() : arranged
+                slides = animatesNextLayoutPass
             } else {
                 addSubview(arranged)
                 arranged.hasContainer = true
-                placed = arranged
+                slides = false
             }
 
-            if clusterLeaders.contains(index) {
-                sweepX += GroupChrome.handleReservation
-            }
-            placed.setFrameOrigin(
-                CGPoint(
-                    x: sweepX,
-                    y: (rowHeight / 2) - arranged.bounds.midY
-                )
+            let band = flow.band(ofRow: flow.row[index], width: 0)
+            LayoutBarMotion.place(
+                arranged,
+                sliding: slides,
+                at: CGPoint(x: flow.wrappedX[index], y: band.minY + (rowHeight / 2) - arranged.bounds.midY)
             )
-            sweepX += arranged.bounds.width
         }
 
-        sizePins.width.constant = sweepX
-        sizePins.height.constant = rowHeight
+        let heightChanged = sizePins.height.constant != flow.height
+        sizePins.width.constant = rowWidth ?? flow.contentWidth
+        sizePins.height.constant = flow.height
+        if heightChanged {
+            enclosingScrollView?.invalidateIntrinsicContentSize()
+        }
 
         // Grips and cluster chrome are both read off the frames the sweep just
         // assigned, so neither can be brought up to date any earlier.
@@ -548,15 +568,14 @@ final class LayoutBarContainer: NSView {
             NSColor.controlAccentColor.withAlphaComponent(0.9).setFill()
             NSBezierPath(rect: band).fill()
         }
-        let gap = arrangedViews.filter(\.isDraggingPlaceholder).map(\.frame)
-        if let markerX = groupDropMarkerX ?? LayoutBarDropMarker.x(inGap: gap) {
-            LayoutBarDropMarker.draw(atX: markerX, in: bounds)
+        if let marker = dropMarker() {
+            LayoutBarDropMarker.draw(atX: marker.x, in: marker.band)
         }
         for memberIndices in groupedMemberIndices() {
             // A bundle's members may be scattered; draw one rounded background
             // per contiguous sub-run so the chrome never encloses foreign items
             // that happen to sit between members. One handle still moves them all.
-            for run in Self.contiguousRuns(of: memberIndices) {
+            for run in Self.contiguousRuns(of: memberIndices).flatMap(flow.splitByRow) {
                 let views = run.compactMap { arrangedViews.indices.contains($0) ? arrangedViews[$0] : nil }
                 guard let first = views.first else {
                     continue
@@ -580,20 +599,6 @@ final class LayoutBarContainer: NSView {
                 path.stroke()
             }
         }
-    }
-
-    /// Splits an ascending index list into its maximal contiguous runs.
-    private static func contiguousRuns(of indices: [Int]) -> [[Int]] {
-        var runs = [[Int]]()
-        for index in indices {
-            if var last = runs.last, let tail = last.last, index == tail + 1 {
-                last.append(index)
-                runs[runs.count - 1] = last
-            } else {
-                runs.append([index])
-            }
-        }
-        return runs
     }
 
     /// Projects current assignments onto cached items, reusing existing views.
@@ -631,19 +636,16 @@ final class LayoutBarContainer: NSView {
         var recyclable = [String: LayoutBarArrangedView]()
         for view in arrangedViews {
             guard case let .item(shown) = view.kind else { continue }
-            let identifier = MenuBarItemTag.canonicalPersistentIdentifier(shown.uniqueIdentifier)
+            let identifier = shown.canonicalIdentifier
             if recyclable[identifier] == nil {
                 recyclable[identifier] = view
             }
         }
-        var seenIdentifiers = Set<String>()
         var newViews = [LayoutBarArrangedView]()
-        for item in displayedItems {
-            let identifier = MenuBarItemTag.canonicalPersistentIdentifier(item.uniqueIdentifier)
-            guard seenIdentifiers.insert(identifier).inserted else { continue }
+        for item in displayedItems.uniqued(on: \.canonicalIdentifier) {
             // A recycled view is only valid for the same live item: its canonical
             // identifier can survive a refresh that mints a new synthetic window ID.
-            if let recycled = recyclable[identifier] as? LayoutBarItemView,
+            if let recycled = recyclable[item.canonicalIdentifier] as? LayoutBarItemView,
                recycled.item.uniqueIdentifier == item.uniqueIdentifier
             {
                 recycled.adopt(item: item, appState: appState)
@@ -658,7 +660,7 @@ final class LayoutBarContainer: NSView {
         if section != .visible {
             let sectionController = appState.menuBarManager.sectionController
             let liveIdentifiers = Set(
-                displayedItems.map { MenuBarItemTag.canonicalPersistentIdentifier($0.uniqueIdentifier) }
+                displayedItems.map(\.canonicalIdentifier)
             )
             let placeholders = sectionController.sectionAssignment
                 .filter { $0.value == section }
@@ -685,21 +687,21 @@ final class LayoutBarContainer: NSView {
                     "[\(placeholders.map(\.title).joined(separator: ", "))]"
             )
             for descriptor in placeholders {
-                let view = arrangedViews.first(where: {
-                    if case let .opaqueSlot(existing) = $0.kind {
-                        return existing == descriptor
+                let capturedImage = descriptor.captureTag.flatMap { tag -> NSImage? in
+                    appState.imageCache.image(for: tag).map {
+                        NSImage(cgImage: $0.cgImage, size: $0.pointSize)
                     }
-                    return false
-                }) ?? LayoutOpaqueSlotView(
+                }
+                let existing = arrangedViews.lazy
+                    .compactMap { $0 as? LayoutOpaqueSlotView }
+                    .first { $0.descriptor == descriptor }
+                // A reused slot takes the current picture, which may be new or gone since it was made.
+                existing?.updateIcon(capturedImage: capturedImage, runningApplications: runningApplications)
+                newViews.append(existing ?? LayoutOpaqueSlotView(
                     descriptor: descriptor,
                     runningApplications: runningApplications,
-                    capturedImage: descriptor.captureTag.flatMap { tag -> NSImage? in
-                        appState.imageCache.image(for: tag).map {
-                            NSImage(cgImage: $0.cgImage, size: $0.pointSize)
-                        }
-                    }
-                )
-                newViews.append(view)
+                    capturedImage: capturedImage
+                ))
             }
         }
 
@@ -750,13 +752,10 @@ final class LayoutBarContainer: NSView {
     ///   to refuse it, which the user sees as the no-drop cursor.
     @discardableResult
     func handleDrag(_ draggingInfo: NSDraggingInfo, phase: DragPhase) -> NSDragOperation {
-        guard let sourceView = draggingInfo.draggingSource as? LayoutBarArrangedView else { return [] }
-        if phase == .entered, let origin = sourceView.superview as? LayoutBarContainer {
-            sourceView.captureDragOrigin(in: origin)
-        }
-        if [DragPhase.entered, .updated].contains(phase), !admitsDrag(of: sourceView) {
-            setIsDropTarget(false)
-            releaseDraggedBlock(from: sourceView)
+        guard
+            let sourceView = draggingInfo.draggingSource as? LayoutBarArrangedView,
+            admitsDrag(of: sourceView)
+        else {
             return []
         }
         switch phase {
@@ -791,13 +790,6 @@ final class LayoutBarContainer: NSView {
         }
     }
 
-    /// Points the group marker at the slot a handle drop at windowLocation would take.
-    func showGroupDropMarker(at windowLocation: NSPoint) {
-        let frames = arrangedViews.filter { !$0.isNewItemsBadge }.map(\.frame)
-        let boundary = groupDropDestination(atX: convert(windowLocation, from: nil).x).boundary
-        groupDropMarkerX = LayoutBarDropMarker.x(insertingAt: boundary, among: frames)
-    }
-
     /// Whether a drag is hovering this container; drives the drop-target highlight.
     private var isDropTarget = false {
         didSet {
@@ -824,26 +816,36 @@ final class LayoutBarContainer: NSView {
     ///
     /// Answered before any preview movement, so a drop this container would
     /// reject on release never looks acceptable on the way in.
-    func admitsDrag(of sourceView: LayoutBarArrangedView) -> Bool {
+    private func admitsDrag(of sourceView: LayoutBarArrangedView) -> Bool {
         // Only item views carry section eligibility; anything else (the badge,
         // a placeholder slot) is welcome wherever it is dropped.
         guard case let .item(item) = sourceView.kind else {
             return true
         }
-        guard LayoutBarPaddingView.acceptsLayoutDrag(of: item), let appState else { return false }
-        let systemItemHiding = appState.settings.advanced.enableExperimentalSystemItemHiding
-        if sourceView.dragOrigin === self {
-            return !item.tag.isLayoutAnchoredSystemItem ||
-                (systemItemHiding && LayoutBarPaddingView.allowsAnchoredSystemItemReordering(appState: appState))
+        let experimentalSystemItemHiding = appState?.settings.layout.enableExperimentalSystemItemHiding ?? false
+        // A denylisted item may reorder but not hide; mirror the rejection in
+        // performDragOperation with the no-drop cursor.
+        if item.tag.isLayoutAnchoredSystemItem,
+           sourceView.oldContainerInfo?.container === self,
+           !LayoutBarPaddingView.allowsAnchoredSystemItemReordering(appState: appState)
+        {
+            return false
         }
-        let controller = appState.menuBarManager.sectionController
-        guard section == .visible || controller.isHidingAvailable else { return false }
-        return sourceView.draggedViews.allSatisfy { view in
-            guard case let .item(member) = view.kind else { return false }
-            return MenuBarBackendProvider.current.canAssign(
-                member,
+        // Every group member must be assignable, or the cursor promises a drop
+        // that setSection(_:items:atomically:) refuses.
+        let members = dragUnitViews(for: sourceView).compactMap { view -> MenuBarItem? in
+            if case let .item(member) = view.kind {
+                member
+            } else {
+                nil
+            }
+        }
+        let assignable = members.isEmpty ? [item] : members
+        return assignable.allSatisfy {
+            MenuBarBackendProvider.current.canAssign(
+                $0,
                 to: section,
-                experimentalSystemItemHiding: systemItemHiding
+                experimentalSystemItemHiding: experimentalSystemItemHiding
             )
         }
     }
@@ -854,9 +856,8 @@ final class LayoutBarContainer: NSView {
         guard arrangedViews.contains(sourceView) else {
             return
         }
-        animatesNextLayoutPass = false
-        // Pull the whole unit out, or the cluster splits on screen.
-        let unit = Set(sourceView.draggedViews.map(ObjectIdentifier.init))
+        // Pull the whole unit out, or the cluster splits on screen; the rest slide to close the gap.
+        let unit = Set(dragUnitViews(for: sourceView).map(ObjectIdentifier.init))
         arrangedViews.removeAll { unit.contains(ObjectIdentifier($0)) }
     }
 
@@ -864,20 +865,29 @@ final class LayoutBarContainer: NSView {
     /// at, leaving the arrangement untouched when the cursor has not committed
     /// to a slot yet.
     private func slideDraggedBlock(from sourceView: LayoutBarArrangedView, toward windowLocation: NSPoint) {
+        // Remember where the block started the first time this container sees
+        // it, so a drag that is later cancelled can be undone.
+        if
+            sourceView.oldContainerInfo == nil,
+            let startIndex = arrangedViews.firstIndex(of: sourceView)
+        {
+            sourceView.oldContainerInfo = (self, startIndex)
+        }
         // The badge moves only when it is the thing being dragged.
         let excludeBadge = !sourceView.isNewItemsBadge
         // No enabled neighbour means one possible slot. A badge-only lane
         // counts as empty.
         guard arrangedViews.contains(where: { $0.isEnabled && !(excludeBadge && $0.isNewItemsBadge) }) else {
             if !arrangedViews.contains(sourceView) {
-                arrangedViews.insert(contentsOf: sourceView.draggedViews, at: 0)
+                arrangedViews.insert(sourceView, at: 0)
             }
             return
         }
-        let cursorX = convert(windowLocation, from: nil).x
+        let cursorX = sweepX(at: windowLocation)
         // The whole group travels together, so a drop onto any of its own
         // members is a no-op rather than a reorder.
-        let unitViews = sourceView.draggedViews
+        let unitViews = dragUnitViews(for: sourceView)
+        sourceView.dragUnitCount = unitViews.count
         let unitIdentities = Set(unitViews.map(ObjectIdentifier.init))
         guard
             let target = closestView(toX: cursorX, excludingBadge: excludeBadge),
@@ -892,17 +902,17 @@ final class LayoutBarContainer: NSView {
         }
         // Swap only inside the target's width, so passing does not displace it.
         // Blocks from another container are exempt: they have no slot here yet.
-        let reach = target.frame.width / 2
-        if !((target.frame.midX - reach) ... (target.frame.midX + reach)).contains(cursorX),
-           sourceView.dragOrigin === self
+        let targetFrame = sweepFrame(at: targetIndex)
+        let reach = targetFrame.width / 2
+        if !((targetFrame.midX - reach) ... (targetFrame.midX + reach)).contains(cursorX),
+           sourceView.oldContainerInfo?.container === self
         {
             return
         }
         guard let sourceIndex = arrangedViews.firstIndex(of: sourceView) else {
             // The block belongs to another container, so there is no old
             // position to vacate; it simply takes the target's slot.
-            let insertionIndex = cursorX >= target.frame.midX ? targetIndex + 1 : targetIndex
-            arrangedViews.insert(contentsOf: unitViews, at: insertionIndex)
+            arrangedViews.insert(contentsOf: unitViews, at: targetIndex)
             return
         }
         // Moving within this container: passing the target from the left lands
@@ -947,25 +957,6 @@ final class LayoutBarContainer: NSView {
         )
         let views = indices.compactMap { arrangedViews.indices.contains($0) ? arrangedViews[$0] : nil }
         return views.isEmpty ? [view] : views
-    }
-
-    /// The arranged view sitting closest to xPosition, comparing horizontal
-    /// centers in this container's own coordinate space.
-    ///
-    /// Center, not edge, so a wide view does not swallow its neighbours' slots.
-    /// Ties go to the leftmost view.
-    ///
-    /// - Parameters:
-    ///   - xPosition: The coordinate to measure from, usually a dragging
-    ///     location already converted out of window coordinates.
-    ///   - excludingBadge: Pass true to keep the new-items badge out of the
-    ///     running, so an ordinary drag never shoves it aside.
-    func closestView(toX xPosition: CGFloat, excludingBadge: Bool = false) -> LayoutBarArrangedView? {
-        let candidates = excludingBadge ? arrangedViews.filter { !$0.isNewItemsBadge } : arrangedViews
-        return candidates
-            .map { (view: $0, offset: abs($0.frame.midX - xPosition)) }
-            .min { $0.offset < $1.offset }?
-            .view
     }
 
     /// Rebuilds add and remove item views, so the Layout selection rereads the bar.

@@ -10,6 +10,7 @@ import Cocoa
 import Combine
 import MenuBarModel
 import Observation
+import ThawUI
 
 /// Layers per-Space overrides over stored appearance settings and renders them in per-screen overlays.
 @MainActor
@@ -22,9 +23,7 @@ final class MenuBarAppearanceManager {
     var configuration = Defaults.DefaultValue.menuBarAppearanceConfigurationV2 {
         didSet {
             // Switching a surface to accent color must update it before the next system accent change.
-            let synced = configuration
-                .withAccentColor(Self.accentColor)
-                .withSystemGlass(tinted: Self.systemGlassIsTinted)
+            let synced = configuration.withAccentColor(Self.accentColor)
             if synced != configuration {
                 configuration = synced
                 return
@@ -32,11 +31,6 @@ final class MenuBarAppearanceManager {
             guard oldValue != configuration else { return }
             persist(configuration, forKey: .menuBarAppearanceConfigurationV2, label: "menu bar appearance configuration")
         }
-    }
-
-    /// NSGlassTintAmount is 0 for Clear, 1 for Tinted, and intermediate during animation.
-    static var systemGlassIsTinted: Bool {
-        UserDefaults.standard.double(forKey: "NSGlassTintAmount") >= 0.5
     }
 
     /// The system accent color, in the color space the look is stored in.
@@ -51,8 +45,8 @@ final class MenuBarAppearanceManager {
         }
     }
 
-    /// Overrides keyed by stringified CGSSpaceID.
-    /// Launch restore also triggers didSet, harmlessly persisting the just-loaded data.
+    /// Overrides keyed by the Space's persistent key. An all-digit key is a raw
+    /// Space ID from before the migration, still read until it is rewritten.
     private(set) var spaceOverrides: [String: MenuBarAppearanceConfigurationV2] = [:] {
         didSet {
             guard oldValue != spaceOverrides else { return }
@@ -67,13 +61,23 @@ final class MenuBarAppearanceManager {
     /// The most recently observed active Space.
     private(set) var activeSpaceID = SpaceInfo.activeSpace().spaceID
 
+    /// The active Space's key as the app sees it, in the settings process, which lists no Spaces itself.
+    private var mirroredSpaceKey: String?
+
+    /// Runs after the look was saved. The settings process hands the app the look here, since the app draws it.
+    @ObservationIgnored var onLookSaved: (() -> Void)?
+
+    /// Set while a look the other process saved is taken over, so it is not saved a second time.
+    @ObservationIgnored private var isAdoptingSavedLook = false
+
     /// Render the active Space's override, falling back to shared settings.
     /// Observation tracks all three inputs through this computed property.
     var effectiveConfiguration: MenuBarAppearanceConfigurationV2 {
         Self.effectiveConfiguration(
             base: configuration,
             overrides: spaceOverrides,
-            activeSpaceID: activeSpaceID
+            activeSpaceID: activeSpaceID,
+            activeSpaceKey: activeSpaceKey
         )
     }
 
@@ -95,16 +99,18 @@ final class MenuBarAppearanceManager {
     @ObservationIgnored
     private var panelRequirementsTask: Task<Void, Never>?
 
-    /// One overlay panel per managed screen, or empty when nothing needs painting.
+    /// One overlay panel per screen that shows the look, or empty when nothing needs painting.
     private(set) var overlayPanels = Set<MenuBarOverlayPanel>()
 
-    /// Compare display frames to avoid rebuilding for brightness, HDR, colorspace, or relaunch notifications.
-    /// Unnecessary rebuilds blink the overlay and strand NSGlassEffectView composite appearances.
+    /// Compare display frames to avoid rebuilding for brightness, HDR, colorspace, or relaunch notifications: unnecessary rebuilds blink the overlay and strand NSGlassEffectView composite appearances.
     private var lastConfiguredScreenLayout: [CGDirectDisplayID: CGRect] = [:]
 
-    private static func currentScreenLayout() -> [CGDirectDisplayID: CGRect] {
-        Dictionary(NSScreen.managedScreens.map { ($0.displayID, $0.frame) }) { first, _ in first }
+    private func currentScreenLayout() -> [CGDirectDisplayID: CGRect] {
+        Dictionary(lookScreens.map { ($0.displayID, $0.frame) }) { first, _ in first }
     }
+
+    /// AppState sends the built-in-only setting's changes with the display changes, so a flip rebuilds the overlays.
+    private var lookScreens: [NSScreen] { NSScreen.screensShowingLook(builtInOnly: appState?.settings.appearance.showLookOnBuiltInDisplayOnly == true) }
 
     /// Inset from the menu bar's edges for inset appearances.
     let menuBarInsetAmount: CGFloat = 3.5
@@ -147,22 +153,24 @@ final class MenuBarAppearanceManager {
     static nonisolated func effectiveConfiguration(
         base: MenuBarAppearanceConfigurationV2,
         overrides: [String: MenuBarAppearanceConfigurationV2],
-        activeSpaceID: CGSSpaceID
+        activeSpaceID: CGSSpaceID,
+        activeSpaceKey: String? = nil
     ) -> MenuBarAppearanceConfigurationV2 {
-        overrides[String(activeSpaceID)] ?? base
+        activeSpaceKey.flatMap { overrides[$0] } ?? overrides[String(activeSpaceID)] ?? base
     }
 
     var activeSpaceHasOverride: Bool {
-        spaceOverrides[String(activeSpaceID)] != nil
+        activeSpaceKey.flatMap { spaceOverrides[$0] } != nil || spaceOverrides[String(activeSpaceID)] != nil
     }
 
     /// Uses shared settings, not the current preview, for the Space override.
+    /// Stored under the persistent key once the Space has one, so it survives a logout.
     func saveOverrideForActiveSpace() {
-        spaceOverrides[String(activeSpaceID)] = configuration
+        spaceOverrides = Self.overrides(spaceOverrides, setting: configuration, spaceID: activeSpaceID, key: activeSpaceKey)
     }
 
     func removeOverrideForActiveSpace() {
-        spaceOverrides[String(activeSpaceID)] = nil
+        spaceOverrides = Self.overrides(spaceOverrides, setting: nil, spaceID: activeSpaceID, key: activeSpaceKey)
     }
 
     func removeAllSpaceOverrides() {
@@ -175,10 +183,11 @@ final class MenuBarAppearanceManager {
     ) {
         cancellables = [
             observeScreenParameters(invalidations: displayInvalidations, settlements: displaySettlements),
-            observeActiveSpace(),
             observeAccentColor(),
-            observeSystemGlass(),
         ]
+        if let appState {
+            cancellables.insert(observeActiveSpace(appState.spaceChanges))
+        }
 
         panelRequirementsTask?.cancel()
         panelRequirementsTask = Task { [weak self] in
@@ -199,10 +208,12 @@ final class MenuBarAppearanceManager {
 
     /// Records encoding failures in lastPersistenceFailure instead of throwing.
     private func persist(_ value: some Encodable, forKey key: Defaults.Key, label: String) {
+        guard !isAdoptingSavedLook else { return }
         do {
             let data = try encoder.encode(value)
             Defaults.set(data, forKey: key)
             lastPersistenceFailure = nil
+            onLookSaved?()
         } catch {
             diagLog.error("Error encoding \(label): \(error)")
             lastPersistenceFailure = error.localizedDescription
@@ -212,12 +223,13 @@ final class MenuBarAppearanceManager {
     private func rebuildOverlayPanelsIfScreensMoved() {
         // Unchanged geometry needs no rebuild, avoiding overlay blinks and composite-appearance leaks.
         if !overlayPanels.isEmpty,
-           Self.currentScreenLayout() == lastConfiguredScreenLayout
+           currentScreenLayout() == lastConfiguredScreenLayout
         {
             return
         }
         closeOverlayPanels()
-        configureOverlayPanels(with: configuration)
+        // The Space's own look, so a display change doesn't drop it, and a held preview keeps its panels.
+        configureOverlayPanels(with: effectiveConfiguration, force: previewConfiguration != nil)
     }
 
     private func closeOverlayPanels() {
@@ -227,13 +239,14 @@ final class MenuBarAppearanceManager {
     }
 
     /// Looks 100 ms after a burst, since an overlay left on the old geometry until the settle shows, and
-    /// again at each settle in case the early look caught the screens mid-change.
+    /// again at each settle in case the early look caught the screens mid-change. Tests pass a scheduler they move by hand.
     static func overlayRebuildSignal(
         invalidations: some Publisher<Void, Never>,
-        settlements: some Publisher<EnvironmentChange, Never>
+        settlements: some Publisher<EnvironmentChange, Never>,
+        scheduler: some Scheduler = DispatchQueue.main
     ) -> AnyPublisher<Void, Never> {
         invalidations
-            .debounce(for: .milliseconds(100), scheduler: DispatchQueue.main)
+            .debounce(for: .milliseconds(100), scheduler: scheduler)
             .merge(with: settlements.map { _ in () })
             .eraseToAnyPublisher()
     }
@@ -257,26 +270,12 @@ final class MenuBarAppearanceManager {
             }
     }
 
-    /// No notification announces Liquid Glass changes; observe the preference directly.
-    private func observeSystemGlass() -> AnyCancellable {
-        UserDefaults.standard
-            .publisher(for: \.NSGlassTintAmount)
-            .map { $0 >= 0.5 }
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] tinted in
-                guard let self else { return }
-                configuration = configuration.withSystemGlass(tinted: tinted)
-            }
-    }
-
-    private func observeActiveSpace() -> AnyCancellable {
-        NSWorkspace.shared.notificationCenter
-            .publisher(for: NSWorkspace.activeSpaceDidChangeNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.activeSpaceID = SpaceInfo.activeSpace().spaceID
-            }
+    /// Follows the window server's switch as it starts, so a per-Space look arrives with the Space.
+    private func observeActiveSpace(_ changes: SpaceChanges) -> AnyCancellable {
+        let task = changes.activeSpaceTask { [weak self] spaceID in
+            self?.activeSpaceID = spaceID
+        }
+        return AnyCancellable { task.cancel() }
     }
 
     private func updateOverlayPanels(for configuration: MenuBarAppearanceConfigurationV2) {
@@ -299,10 +298,8 @@ final class MenuBarAppearanceManager {
             if overlayPanels.isEmpty, needsPanels {
                 configureOverlayPanels(with: configuration, force: true)
             }
-        } else {
-            if !needsOverlayPanels(for: configuration) {
-                closeOverlayPanels()
-            }
+        } else if !needsOverlayPanels(for: configuration) {
+            closeOverlayPanels()
         }
     }
 
@@ -326,26 +323,78 @@ final class MenuBarAppearanceManager {
         closeOverlayPanels()
 
         guard
-            let appState,
-            force || needsOverlayPanels(for: configuration)
+            let appState, force || needsOverlayPanels(for: configuration)
         else {
             lastConfiguredScreenLayout = [:]
             return
         }
 
-        overlayPanels = Set(NSScreen.managedScreens.map { screen in
+        overlayPanels = Set(lookScreens.map { screen in
             let panel = MenuBarOverlayPanel(appState: appState, owningScreen: screen)
             panel.needsShow = true
             return panel
         })
-        lastConfiguredScreenLayout = Self.currentScreenLayout()
+        lastConfiguredScreenLayout = currentScreenLayout()
     }
 }
 
-private extension UserDefaults {
-    /// The system's Liquid Glass tint, observable with key-value observing.
-    /// The name has to match the preference key.
-    @objc dynamic var NSGlassTintAmount: Double {
-        double(forKey: "NSGlassTintAmount")
+// MARK: - Per-Space Looks by Persistent Key
+
+extension MenuBarAppearanceManager {
+    /// The look the editor changes: the active Space's own look when it has
+    /// one, so an edit shows where it is made, otherwise the shared look.
+    var editedConfiguration: MenuBarAppearanceConfigurationV2 {
+        get { effectiveConfiguration }
+        set {
+            if activeSpaceHasOverride {
+                spaceOverrides = Self.overrides(spaceOverrides, setting: newValue, spaceID: activeSpaceID, key: activeSpaceKey)
+            } else {
+                configuration = newValue
+            }
+        }
+    }
+
+    /// The active Space's persistent key, nil until the window server lists it.
+    var activeSpaceKey: String? {
+        appState?.spaceDirectory.spaces.first { $0.spaceID == activeSpaceID }?.persistentKey ?? mirroredSpaceKey
+    }
+
+    /// The active Space as the app follows it, for the settings process, which follows none.
+    func mirrorActiveSpace(id: CGSSpaceID, key: String?) {
+        guard id != activeSpaceID || key != mirroredSpaceKey else { return }
+        activeSpaceID = id
+        mirroredSpaceKey = key
+    }
+
+    /// Takes over a look the other process saved, without saving it again. Only what differs is
+    /// assigned, so a look that is already showing doesn't redraw the menu bar.
+    func adopt(configuration saved: MenuBarAppearanceConfigurationV2, spaceOverrides savedOverrides: [String: MenuBarAppearanceConfigurationV2]) {
+        isAdoptingSavedLook = true
+        defer { isAdoptingSavedLook = false }
+        // The shared look follows the accent color here, so a saved one that lags behind is no change.
+        let shared = saved.withAccentColor(Self.accentColor)
+        if shared != configuration {
+            configuration = shared
+        }
+        if savedOverrides != spaceOverrides {
+            spaceOverrides = savedOverrides
+        }
+    }
+
+    /// overrides with the Space's entry set or removed, dropping its raw-ID entry once a key exists.
+    static nonisolated func overrides(
+        _ overrides: [String: MenuBarAppearanceConfigurationV2],
+        setting configuration: MenuBarAppearanceConfigurationV2?,
+        spaceID: CGSSpaceID,
+        key: String?
+    ) -> [String: MenuBarAppearanceConfigurationV2] {
+        var result = overrides
+        if let key {
+            result[String(spaceID)] = nil
+            result[key] = configuration
+        } else {
+            result[String(spaceID)] = configuration
+        }
+        return result
     }
 }

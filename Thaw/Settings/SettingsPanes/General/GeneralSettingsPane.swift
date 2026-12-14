@@ -11,32 +11,31 @@ import ThawUI
 
 struct GeneralSettingsPane: View {
     @Bindable var settings: GeneralSettings
-    @Bindable var advancedSettings: AdvancedSettings
     @State private var languageOverrideChanged = false
-    @State private var relaunchErrorMessage: String?
 
     var body: some View {
         ThawForm {
             ThawSection("App") {
                 appOptions
             }
+            ThawSection("Language and theme") {
+                languageRow
+                settingsAppearanceOptions
+            }
             ThawSection("\(Constants.displayName) icon") {
                 thawIconOptions
             }
+            .thawAnimation(ThawMotion.settle, value: settings.showThawIcon)
             ThawSection("Menu bar behavior") {
-                Toggle("Hide app menus when showing menu bar items", isOn: $advancedSettings.hideApplicationMenus)
+                AppMenuHidingRow(settings: settings)
+                Toggle("Right-click the menu bar for the \(Constants.displayName) menu", isOn: $settings.enableSecondaryContextMenu)
+                    .settingsSearchAnchor("advanced.enableSecondaryContextMenu")
                     .annotation(
-                        "Make more room in the menu bar by hiding the current app menus if needed.",
-                        more: "macOS requires \(Constants.displayName) to make itself visible in the Dock while this setting is in effect."
-                    )
-                Toggle("Right-click the menu bar for the \(Constants.displayName) menu", isOn: $advancedSettings.enableSecondaryContextMenu)
-                    .annotation(
-                        "Right-click an empty area of the menu bar to open a minimal version of \(Constants.displayName)'s menu.",
+                        "Right-click an empty area of the menu bar to open a minimal version of \(Constants.displayName)'s menu. If macOS opens its own menu instead, hold Option as you right-click.",
                         more: "Turn this off if another app also uses right-clicks on the menu bar."
                     )
             }
         }
-        .errorAlert("Couldn’t relaunch \(Constants.displayName)", message: $relaunchErrorMessage)
     }
 
     // MARK: App Options
@@ -44,31 +43,57 @@ struct GeneralSettingsPane: View {
     @ViewBuilder
     private var appOptions: some View {
         LaunchAtLoginRow()
-        languageRow
         Toggle("Simple Mode", isOn: $settings.simpleMode)
+            .settingsSearchAnchor("general.simpleMode")
             .annotation("Shows only the essential settings, with a preview of your sections. Everything else keeps working as you set it.")
+        Toggle("Show Dock icon while Settings is open", isOn: $settings.showDockIconWithSettings)
+            .settingsSearchAnchor("general.showDockIconWithSettings")
+            .annotation("Off, \(Constants.displayName) stays out of the Dock and its recent apps.")
+    }
+
+    // MARK: Theme
+
+    @ViewBuilder
+    private var settingsAppearanceOptions: some View {
+        ThawPillPicker("Theme", selection: $settings.settingsAppearance, values: SettingsAppearance.allCases, title: \.localized)
+            .settingsSearchAnchor("general.settingsAppearance")
+            .annotation("Applies to Settings and onboarding. Black suits OLED displays.")
         Toggle("Show setting descriptions", isOn: $settings.showSettingDescriptions)
+            .settingsSearchAnchor("general.showSettingDescriptions")
             .annotation("Explains what a setting does directly beneath it, like this text.")
-        Toggle("Black background in dark mode", isOn: $settings.blackSettingsBackground)
-            .annotation("Draws this window on pure black for OLED displays. Light mode is unchanged.")
     }
 
     // MARK: Language
 
     /// Sentinel for following the system language (no override).
-    private static let systemLanguageTag = "system"
+    static let systemLanguageTag = "system"
 
-    /// The app's per-app language override, via the standard AppleLanguages
-    /// mechanism. Not a Defaults.Key, the key name is owned by macOS.
+    /// The localizations Thaw ships, without Base.
+    private static var availableLanguages: [String] {
+        Bundle.main.localizations.filter { $0 != "Base" }
+    }
+
+    /// The picker's tag for the app's own AppleLanguages override. Only Thaw's domain counts:
+    /// UserDefaults.standard falls back to the system list, whose "en-US" matches no tag.
     private var currentLanguageOverride: String {
-        (UserDefaults.standard.array(forKey: "AppleLanguages") as? [String])?.first
-            ?? Self.systemLanguageTag
+        let domain = Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) }
+        return Self.languageTag(forOverride: domain?["AppleLanguages"] as? [String], available: Self.availableLanguages)
+    }
+
+    /// Maps an override such as "en-US" onto a shipped localization, or System Default when none matches.
+    static func languageTag(forOverride override: [String]?, available: [String]) -> String {
+        guard let preferred = override?.first else { return systemLanguageTag }
+        if available.contains(preferred) { return preferred }
+        let language = Locale(identifier: preferred).language.languageCode?.identifier
+        let match = available
+            .filter { Locale(identifier: $0).language.languageCode?.identifier == language }
+            .min { $0.count < $1.count }
+        return match ?? systemLanguageTag
     }
 
     @ViewBuilder
     private var languageRow: some View {
-        let localizations = Bundle.main.localizations
-            .filter { $0 != "Base" }
+        let localizations = Self.availableLanguages
             .sorted { lhs, rhs in
                 displayName(forLanguage: lhs) < displayName(forLanguage: rhs)
             }
@@ -92,19 +117,11 @@ struct GeneralSettingsPane: View {
                 Text(displayName(forLanguage: code)).tag(code)
             }
         }
-        .annotation("Use \(Constants.displayName) in a different language than the system. Takes effect after a relaunch.")
+        .settingsSearchAnchor("general.appLanguage")
+        .annotation("Use \(Constants.displayName) in a different language than the system.")
 
         if languageOverrideChanged {
-            HStack {
-                Text("The language change applies after \(Constants.displayName) relaunches.")
-                    .font(.callout)
-                    .foregroundStyle(ThawInk.supporting)
-                Spacer()
-                Button("Relaunch Now") {
-                    relaunchApp()
-                }
-                .buttonStyle(.settingsGlass)
-            }
+            LanguageRelaunchRow()
         }
     }
 
@@ -114,14 +131,6 @@ struct GeneralSettingsPane: View {
         return locale.localizedString(forIdentifier: code)?.localizedCapitalized ?? code
     }
 
-    private func relaunchApp() {
-        do {
-            try AppRelauncher.relaunch()
-        } catch {
-            relaunchErrorMessage = error.localizedDescription
-        }
-    }
-
     // MARK: Thaw Icon Options
 
     private var thawIconOptions: some View {
@@ -129,12 +138,31 @@ struct GeneralSettingsPane: View {
     }
 }
 
+/// Offers to relaunch the app, which is the process that reads the language at launch.
+struct LanguageRelaunchRow: View {
+    @Environment(AppState.self) private var appState
+    /// How the row reaches the running app from its settings process. Nil in the app.
+    var remote = SettingsRemote.current
+
+    var body: some View {
+        HStack {
+            Text("The language change applies after \(Constants.displayName) relaunches.")
+                .font(ThawType.detail)
+                .foregroundStyle(ThawInk.supporting)
+            Spacer()
+            Button("Relaunch Now") {
+                ToolsTasks.relaunch(appState, remote: remote)
+            }
+            .buttonStyle(.settingsGlass)
+        }
+    }
+}
+
 // #Preview bodies are compiled in release too, so the preview is guarded.
 #if DEBUG
     #Preview {
         GeneralSettingsPane(
-            settings: GeneralSettings(),
-            advancedSettings: AdvancedSettings()
+            settings: GeneralSettings()
         )
         .frame(width: 600, height: 500)
     }

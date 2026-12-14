@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to Punkto are documented here. Format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+Punkto is released from Thaw's repository under `punkto-` tags, so a release's
+heading names the whole tag: `## [punkto-0.1.0] - 2026-12-01`. The
+`release-punkto.yml` workflow reads that section as the release notes for both
+the GitHub Release and the appcast, and refuses to run without one unless the
+`release_notes` input is set.
+
+Sections follow Thaw's order: `### New`, `### Changed`, `### Fixed`,
+`### Known issues`, leaving out any that would be empty.
+
+## [Unreleased]
+
+### New
+
+- **About now looks like Thaw's, and says which Thaw version Punkto is built on.**
+
+### Fixed
+
+- **With Full hiding, clicking the clock opens Notification Center,** as in Thaw. Your hidden apps show for about a second while it opens. Reported by @philipamour in [#1837](https://github.com/thaw-app/Thaw/issues/1837).
+- **macOS items that can't be hidden, such as Time Machine, are greyed out and say why,** and dragging one into Hidden puts it back instead of doing nothing. Reported by @wlo2 in [#1791](https://github.com/thaw-app/Thaw/issues/1791).
+
+## [punkto-0.1.1] - 2026-12-05
+
+### New
+
+- **Full hiding can hide macOS's own items, such as Wi-Fi, the clock and Control Center.** Requested by @wlo2 in [#1772](https://github.com/thaw-app/Thaw/issues/1772).
+- **Other apps can show the Punkto Bar's list in its place.** `punkto://get-items` lists the hidden items and `punkto://open-item` opens one.
+
+### Fixed
+
+- **A hidden app whose icon shows up a little late no longer stays on the menu bar.** Reported by @ChrisLauinger77 in [#1770](https://github.com/thaw-app/Thaw/issues/1770).
+- **Hide Again After no longer hides apps under the pointer, or with Full hiding under an open menu.**
+- **An app opened from the Punkto Bar no longer stays on the menu bar after its menu closes.**
+- **Moving an app in the panel no longer moves Punkto's own icon along with it.**
+
+## [punkto-0.1.0] - 2026-12-03
+
+This is Punkto's first release. Punkto is Thaw at its smallest: one menu bar item that hides the apps you choose. It is feature complete, so updates only fix things. It needs macOS 27.
+
+### New
+
+- **Click to show, click to hide.** Click Punkto's item and the apps you hid come back on the menu bar. Click again and they go.
+- **Right-click to choose.** The panel lists your apps under Visible and Hidden, and you drag them between the two. It shows them as a list, or as icons in menu bar order.
+- **Punkto Bar shows the hidden apps below the menu bar.** Turn it on in Settings, and a click on Punkto's item lists them there instead of putting them all back on the menu bar. Click one to open its menu.
+- **The apps can hide again on their own.** Set Hide Again After in Settings to how long they stay on the menu bar.
+- **Punkto can do without a menu bar icon.** Set Menu Bar Icon to None, and open Punkto again from Finder or Spotlight to reach the panel.
+- **Other apps and Shortcuts can show and hide your apps.** `punkto://toggle`, `punkto://show` and `punkto://hide` show or hide them, `punkto://bar` opens the Punkto Bar and `punkto://panel` the panel; the Links and Shortcuts page lists them to copy. Shortcuts, Spotlight and Siri get Show Hidden Apps, Hide Apps and Toggle Hidden Apps.
+- **What Punkto reads about your menu bar stays on your Mac.** The Privacy page shows whether Accessibility, the menu bar layout table and Control Center's app list are granted, with a button for any that isn't. Punkto goes online only to check for updates.
+- **A guide lists the System Settings steps for granting access,** for your version of macOS, and says so once Punkto has access. On macOS 27.3 that's System & App Protection Override, where you add Punkto yourself.
+- **About Punkto has what a bug report needs.** Copy Details copies the version, macOS and your setup, and Save Logs saves the last hour of Punkto's log to a file you can attach.
+- **Punkto updates itself,** checking automatically if you agree, or when you choose Check for Updates.
+- **Only one copy of Punkto runs at a time.** Open a second one, such as a test build, and it asks which copy to keep.

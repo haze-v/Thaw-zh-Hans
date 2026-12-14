@@ -14,50 +14,6 @@ extension HIDEventManager {
     /// Anything wider is an expanded section divider and is excluded.
     static nonisolated let maxReasonableItemWidth: CGFloat = 500
 
-    /// AX can overstate the digital clock's height. Clip both native and
-    /// mirrored frames to the destination bar, never the application below it.
-    static nonisolated func systemClockItem(
-        at location: CGPoint,
-        in items: [MenuBarItem],
-        menuBarBands: [CGRect]
-    ) -> MenuBarItem? {
-        guard let targetBand = menuBarBands.first(where: { $0.contains(location) }) else { return nil }
-        let clocks = items.filter { $0.isOnScreen && !$0.bounds.isEmpty && isSystemClockItem($0) }
-        let template: MenuBarItem
-        let bounds: CGRect
-        if let direct = clocks.first(where: { $0.bounds.contains(location) }) {
-            template = direct
-            bounds = direct.bounds.intersection(targetBand)
-        } else {
-            guard let mirrored = clocks.first(where: { item in
-                menuBarBands.contains { $0.intersects(item.bounds) }
-            }), let sourceBand = menuBarBands.first(where: { $0.intersects(mirrored.bounds) }) else { return nil }
-            template = mirrored
-            let rightInset = sourceBand.maxX - mirrored.bounds.maxX
-            bounds = CGRect(
-                x: targetBand.maxX - rightInset - mirrored.bounds.width,
-                y: targetBand.minY,
-                width: mirrored.bounds.width,
-                height: targetBand.height
-            ).intersection(targetBand)
-        }
-        guard bounds.contains(location) else { return nil }
-        return MenuBarItem(
-            tag: template.tag,
-            windowID: template.windowID,
-            ownerPID: template.ownerPID,
-            sourcePID: template.sourcePID,
-            bounds: bounds,
-            title: template.title,
-            isOnScreen: true
-        )
-    }
-
-    static nonisolated func isSystemClockItem(_ item: MenuBarItem) -> Bool {
-        item.isNonConcealableSystemItem
-            && SystemMenuBarModuleCatalog.isClock(title: item.tag.title)
-    }
-
     static func displayID(
         containing point: CGPoint,
         fallback: CGDirectDisplayID?
@@ -136,8 +92,6 @@ extension HIDEventManager {
         }
     }
 
-    /// Includes unmanaged windows too, so clicks on Clock or Control Center do
-    /// not read as empty menu bar space.
     func rebuildWindowBoundsLookup(
         from cache: MenuBarItemManager.ItemCache,
         including recentOnScreenItems: [MenuBarItem] = []
@@ -146,20 +100,6 @@ extension HIDEventManager {
         var knownWindowIDs = Set<CGWindowID>()
         var buffer = [(windowID: CGWindowID, bounds: CGRect)]()
         let shouldInclude = boundsLookupInclusionFilter()
-
-        // Live window bounds first, in case the cache is stale.
-        let allWindowIDs = Bridging.getMenuBarWindowList(option: [
-            .onScreen, .activeSpace, .itemsOnly,
-        ])
-        for windowID in allWindowIDs {
-            if let bounds = Bridging.getWindowBounds(for: windowID) {
-                guard bounds.width <= Self.maxReasonableItemWidth else {
-                    continue
-                }
-                buffer.append((windowID: windowID, bounds: bounds))
-                knownWindowIDs.insert(windowID)
-            }
-        }
 
         let recentEntries = Self.menuBarItemBoundsLookupEntries(
             from: recentOnScreenItems,
@@ -179,20 +119,9 @@ extension HIDEventManager {
         windowBoundsLock.withLock { $0 = entries }
     }
 
-    /// Whether displayID is showing a fullscreen Space.
-    static func isShowingFullscreenSpace(_ displayID: CGDirectDisplayID) -> Bool {
-        guard let spaceID = Bridging.getCurrentSpaceID(for: displayID) else { return false }
-        return Bridging.isSpaceFullscreen(spaceID)
-    }
-
-    /// A display showing a fullscreen Space gets no band: the app owns the
-    /// top of the screen there, and the clock's last frame would take its clicks.
+    /// SystemClockHitTest.menuBarBands() decides which displays get a band.
     func refreshClockMenuBarBands() {
-        clockMenuBarBands = NSScreen.screens.compactMap { screen in
-            guard !Self.isShowingFullscreenSpace(screen.displayID) else { return nil }
-            let bounds = CGDisplayBounds(screen.displayID)
-            return CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: screen.getMenuBarHeightEstimate())
-        }
+        clockMenuBarBands = SystemClockHitTest.menuBarBands()
     }
 
     /// Show/hide moves items while keeping window IDs, so the cache can be
