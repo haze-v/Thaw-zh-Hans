@@ -93,13 +93,25 @@ extension LayoutDraftSession {
     /// 使用现有的整份布局应用入口，防止逐个拖放触发后台顺序修复。
     private func apply(order: [String: [String]], assignments: [String: String], appState: AppState) async -> Bool {
         await ExplicitLayoutEdit.$isActive.withValue(true) {
-            await appState.itemManager.applyProfileLayout(
+            let manager = appState.itemManager
+            guard await manager.applyProfileLayout(
                 pinnedHidden: appState.itemManager.pinnedHiddenBundleIDs,
                 pinnedAlwaysHidden: appState.itemManager.pinnedAlwaysHiddenBundleIDs,
                 sectionOrder: order,
                 itemSectionMap: assignments,
                 itemOrder: order
+            ) else { return false }
+            // 手动模式拒绝方案自动重排，保存草稿还需以用户编辑的身份提交实际顺序。
+            guard let hold = await manager.repairs.enterForUserEdit() else { return false }
+            defer { manager.repairs.leave(hold) }
+            await manager.applySectionItemOrder(
+                sections: [.visible],
+                controller: appState.menuBarManager.sectionController,
+                visibleOrderOverride: order[MenuBarSectionName.visible.rawValue],
+                reason: .userReorder,
+                permit: StoreWritePermit(hold)
             )
+            return true
         }
     }
 

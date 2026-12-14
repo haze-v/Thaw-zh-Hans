@@ -123,31 +123,16 @@ struct LayoutDraftBars: View {
     }
 }
 
-/// 保留编辑开始时的图标图片，CPU 数字和截图刷新不改变草稿中的位置。
+/// 与项目列表复用同一个图标来源，截图就绪后及时替换应用图标，成员和顺序仍由草稿固定。
 private struct LayoutDraftTile: View {
-    @Environment(AppState.self) private var appState
     let item: MenuBarItem
-    @State private var image: NSImage?
 
     var body: some View {
-        Group {
-            if let image {
-                Image(nsImage: image).resizable().scaledToFit()
-            } else {
-                Image(systemName: "app.dashed")
-            }
-        }
-        .frame(width: image.map { min(100, max(28, $0.size.width)) } ?? 28, height: 28)
-        .padding(4)
-        .contentShape(Rectangle())
-        .help(item.displayName + "\n" + item.tag.title)
-        .accessibilityLabel(item.displayName + " " + item.tag.title)
-        .task(id: item.canonicalIdentifier) {
-            if let capture = appState.imageCache.image(for: item.tag) {
-                image = NSImage(cgImage: capture.cgImage, size: capture.pointSize)
-            } else {
-                image = NSRunningApplication(processIdentifier: item.sourcePID ?? item.ownerPID)?.icon
-            }
-        }
+        MenuBarItemRowImage(item: item, glyphHeight: 22)
+            .frame(height: 28)
+            .padding(4)
+            .contentShape(Rectangle())
+            .help(item.displayName + "\n" + item.tag.title)
+            .accessibilityLabel(item.displayName + " " + item.tag.title)
     }
 }

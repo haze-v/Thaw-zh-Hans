@@ -33,6 +33,7 @@ the items under New and Fixed.
 
 ### Fixed
 
+- Save draft layouts as explicit user reorders in Manual arrangement, and refresh preview glyphs when menu bar captures become available.
 - Keep leading activity indicators and trailing system controls in place when moving an item into Visible, and leave transient activity identifiers out of saved layouts.
 - Show login registration errors and approval requirements, and add a repair action that waits for unregistration before registering again.
 - Filter recovered aliases that name an existing status item, without merging independent items from the same app.
