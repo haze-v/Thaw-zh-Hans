@@ -212,12 +212,12 @@ enum LayoutDashboardMetrics {
     }
 
     /// A system list row with an icon: room for a menu bar picture, so more of a long list shows at once.
-    static let rowHeight: CGFloat = 32
+    static let rowHeight: CGFloat = 30
     /// Wide pictures such as the clock scale down into it, so names line up.
-    static let pictureColumnWidth: CGFloat = 72
+    static let pictureColumnWidth: CGFloat = 32
     /// A real menu bar's glyph height, larger than search's rows.
     static let pictureHeight: CGFloat = 22
-    static let checkboxColumnWidth: CGFloat = 24
+    static let checkboxColumnWidth: CGFloat = 18
     /// The space a row drop opens above the row it lands before.
     static let dropGap: CGFloat = 16
 }

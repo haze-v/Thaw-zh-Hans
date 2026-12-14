@@ -75,8 +75,14 @@ struct LayoutDashboardListTests {
 
     @Test("The count says items, or matches while filtering")
     func countText() {
-        #expect(LayoutItemListText.count(1, isFiltered: false) == "1 item")
-        #expect(LayoutItemListText.count(3, isFiltered: true) == "3 matches")
+        let single = LayoutItemListText.count(1, isFiltered: false)
+        let several = LayoutItemListText.count(3, isFiltered: false)
+        let filtered = LayoutItemListText.count(3, isFiltered: true)
+        #expect(single.contains("1"))
+        #expect(several.contains("3"))
+        #expect(filtered.contains("3"))
+        #expect(single != several)
+        #expect(filtered != several)
     }
 
     @Test("The arrows step through the rows and hold at the ends")

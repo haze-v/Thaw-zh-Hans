@@ -10,8 +10,7 @@ import MenuBarModel
 import SwiftUI
 import ThawUI
 
-/// The Layout window: a toolbar, Layout's warning, the section bars, the item list and its editor.
-/// The bars keep their item menu, inspector, keyboard moves and multi-select.
+/// 布局窗口以图标列表为主，选中项目时才显示详情，高级工具按需打开。
 struct LayoutDashboardView: View {
     let appState: AppState
     let model: LayoutDashboardModel
@@ -20,6 +19,7 @@ struct LayoutDashboardView: View {
     /// The window's content height, which caps the bars.
     @State private var availableHeight: CGFloat?
     @State private var warnings = LayoutWarningState()
+    @State private var showsAdvancedSettings = false
 
     private var enabledSectionCount: Int {
         MenuBarSectionName.allCases.count { appState.menuBarManager.section(withName: $0)?.isEnabled == true }
@@ -90,7 +90,21 @@ struct LayoutDashboardView: View {
             .disabled(!model.pin.isEditable)
             .opacity(model.pin.isEditable ? 1 : 0.5)
             Divider()
-            // The list and the editor stay readable away from the target; they turn off only what would change it.
+            HStack {
+                Text("Menu Bar Items").font(.headline)
+                Spacer()
+                if model.selection.anchorItemID != nil {
+                    Button("Close Details", systemImage: "sidebar.right") { model.selection.clear() }
+                }
+                Button("Advanced Settings", systemImage: "slider.horizontal.3") {
+                    if model.sidePane == .item { model.sidePane = .groups }
+                    showsAdvancedSettings = true
+                }
+                .disabled(appState.layoutFeedback.draft.isEditing)
+            }
+            .buttonStyle(.borderless)
+            .padding(.horizontal, ThawSpacing.inset)
+            .padding(.vertical, ThawSpacing.base)
             HSplitView {
                 LayoutItemListPane(
                     selection: model.selection,
@@ -101,14 +115,26 @@ struct LayoutDashboardView: View {
                     close: { NSApp.keyWindow?.performClose(nil) },
                     filterAnchor: { model.filterAnchor = $0 }
                 )
-                .frame(
-                    minWidth: LayoutDashboardMetrics.listMinWidth,
-                    idealWidth: LayoutDashboardMetrics.listIdealWidth,
-                    maxWidth: LayoutDashboardMetrics.listMaxWidth
-                )
-                LayoutDashboardSidePane(selection: model.selection, pane: $model.sidePane, isEditable: model.pin.isEditable && !appState.layoutFeedback.draft.isEditing)
-                    .frame(minWidth: LayoutDashboardMetrics.editorMinWidth, maxWidth: .infinity)
+                .frame(minWidth: LayoutDashboardMetrics.listMinWidth, maxWidth: .infinity)
+                if model.selection.anchorItemID != nil {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Item Details")
+                            .font(.headline)
+                            .padding(ThawSpacing.inset)
+                        Divider()
+                        LayoutItemEditor(selection: model.selection, isEditable: model.pin.isEditable && !appState.layoutFeedback.draft.isEditing)
+                    }
+                    .frame(minWidth: 320, idealWidth: 360, maxWidth: 420)
+                }
             }
+        }
+        .sheet(isPresented: $showsAdvancedSettings) {
+            LayoutAdvancedSettingsSheet(
+                selection: model.selection,
+                pane: $model.sidePane,
+                isEditable: model.pin.isEditable && !appState.layoutFeedback.draft.isEditing
+            )
+            .environment(appState)
         }
     }
 }

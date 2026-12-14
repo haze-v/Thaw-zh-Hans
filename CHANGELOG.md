@@ -26,12 +26,14 @@ the items under New and Fixed.
 
 ### Changed
 
+- Compact the Layout window's item list and filters, open item details only after selection, and move advanced tools into a separate panel.
 - Edit Layout in a frozen draft with Start Editing, Save and Cancel. Dragging does not change the menu bar until Save, which verifies the result and keeps a local backup.
 - Merge Thaw 3.0.0 into the Simplified Chinese edition, retain matching translations, and translate 412 new or uncataloged interface strings.
 - Keep the fixed local signing identity for Thaw and its bundled modules, and show upstream release information on the redesigned About page.
 
 ### Fixed
 
+- Keep leading activity indicators and trailing system controls in place when moving an item into Visible, and leave transient activity identifiers out of saved layouts.
 - Show login registration errors and approval requirements, and add a repair action that waits for unregistration before registering again.
 - Filter recovered aliases that name an existing status item, without merging independent items from the same app.
 - Preserve display-aware layout refresh and fixed-system-anchor placement while adopting the new upstream drag and undo lifecycle.

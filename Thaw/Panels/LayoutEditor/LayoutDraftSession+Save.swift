@@ -20,14 +20,14 @@ extension LayoutDraftSession {
         let currentAssignments = appState.menuBarManager.sectionController.sectionAssignment.mapValues(\.rawValue)
         let bounds = displayID.map(CGDisplayBounds) ?? .zero
         let visibleIDs = Set(originalRows[.visible, default: []].filter {
-            $0.isOnScreen && $0.bounds.width > 0 && bounds.intersects($0.bounds)
+            $0.isOnScreen && $0.bounds.width > 0 && bounds.intersects($0.bounds) && !$0.tag.isTransientIndicator
         }.map(\.canonicalIdentifier))
         isSaving = true
         defer { isSaving = false }
         let order = proposedOrder()
-        var assignments = originalAssignments
+        var assignments = originalAssignments.filter { !Self.isTransientSystemItem($0.key) }
         for (section, members) in rows {
-            for item in members {
+            for item in members where !item.tag.isTransientIndicator {
                 assignments[item.canonicalIdentifier] = section.rawValue
             }
         }
@@ -144,7 +144,7 @@ extension LayoutDraftSession {
     /// 按当前屏幕的实际坐标逐项比较，固定锚点也参与，避免不可达的移动被误判为成功。
     static func visibleOrderMatches(_ desired: [String], items: [MenuBarItem], displayID: CGDirectDisplayID?) -> Bool {
         guard let displayID else { return false }
-        let wanted = desired.map(MenuBarItemTag.canonicalPersistentIdentifier)
+        let wanted = desired.map(MenuBarItemTag.canonicalPersistentIdentifier).filter { !Self.isTransientSystemItem($0) }
         let included = Set(wanted)
         let bounds = CGDisplayBounds(displayID)
         let actual = Array(MenuBarItem.sortByLeadingEdge(items.filter {

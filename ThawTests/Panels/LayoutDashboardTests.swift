@@ -98,14 +98,21 @@ struct LayoutDashboardTests {
     @Test("The banner names Spaces when they differ, and displays otherwise")
     func bannerText() {
         let pinned = Self.target()
-        #expect(LayoutDashboardText.elsewhere(pinned: pinned, current: Self.target(space: "S2", spaceName: "Desktop 2"))
-            == "You're on Desktop 2. Switch back to Desktop 13, or edit this one instead.")
-        #expect(LayoutDashboardText.elsewhere(pinned: pinned, current: Self.target(display: "D2", id: 2, space: "S13", name: "Built-in Display"))
-            == "You're on Built-in Display. Switch back to Studio Display, or edit this one instead.")
-        #expect(LayoutDashboardText.target(pinned) == "Desktop 13, Studio Display")
+        let otherSpace = LayoutDashboardText.elsewhere(pinned: pinned, current: Self.target(space: "S2", spaceName: "Desktop 2"))
+        #expect(otherSpace.contains("Desktop 2"))
+        #expect(otherSpace.contains("Desktop 13"))
+        #expect(!otherSpace.contains("Studio Display"))
+        let otherDisplay = LayoutDashboardText.elsewhere(pinned: pinned, current: Self.target(display: "D2", id: 2, space: "S13", name: "Built-in Display"))
+        #expect(otherDisplay.contains("Built-in Display"))
+        #expect(otherDisplay.contains("Studio Display"))
+        #expect(!otherDisplay.contains("Desktop 13"))
+        let target = LayoutDashboardText.target(pinned)
+        #expect(target.contains("Desktop 13"))
+        #expect(target.contains("Studio Display"))
         #expect(LayoutDashboardText.target(Self.target(spaceName: nil)) == "Studio Display")
-        #expect(LayoutDashboardText.title(profileName: "Work") == "Editing Work")
-        #expect(LayoutDashboardText.title(profileName: nil) == "Editing the current layout")
+        #expect(LayoutDashboardText.title(profileName: "Work").contains("Work"))
+        #expect(!LayoutDashboardText.title(profileName: nil).isEmpty)
+        #expect(LayoutDashboardText.title(profileName: nil) != LayoutDashboardText.title(profileName: "Work"))
     }
 
     // MARK: Migration

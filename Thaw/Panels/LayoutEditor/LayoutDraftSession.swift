@@ -117,12 +117,33 @@ final class LayoutDraftSession {
     /// 落点吸附到目标分组开头，移入显示区末尾时保留系统固定图标在右侧。
     private func insertionIndex(before anchor: String?, in destination: [MenuBarItem], section: MenuBarSectionName, appState: AppState) -> Int {
         guard let anchor, let index = destination.firstIndex(where: { $0.canonicalIdentifier == anchor }) else {
-            return section == .visible
-                ? destination.firstIndex { !$0.isPhysicallyOrderable(experimentalSystemItemHiding: false) } ?? destination.count
-                : destination.count
+            guard section == .visible else { return destination.count }
+            if let lastMovable = destination.lastIndex(where: { $0.isPhysicallyOrderable(experimentalSystemItemHiding: false) }) {
+                return lastMovable + 1
+            }
+            return destination.firstIndex { !$0.tag.isTransientIndicator } ?? destination.count
         }
         let groups = MenuBarItemGroupResolver.resolve(tags: destination.map(\.tag), groupSet: appState.itemGroupManager.groupSet)
         return groups.first { $0.memberIndices.contains(index) }?.memberIndices.min() ?? index
+    }
+
+    /// 提供与拖放相同的相邻移动，键盘和辅助功能用户也可以调整草稿。
+    func moveByOnePosition(_ item: MenuBarItem, towardLeadingEdge: Bool, in section: MenuBarSectionName, appState: AppState) {
+        let members = rows[section, default: []]
+        let groups = MenuBarItemGroupResolver.resolve(tags: members.map(\.tag), groupSet: appState.itemGroupManager.groupSet)
+        let units = LayoutEditorOrder.units(itemIDs: members.map(\.canonicalIdentifier), groups: groups.map { (id: $0.origin.description, memberIndices: $0.memberIndices) })
+        guard let index = units.firstIndex(where: { $0.memberIDs.contains(item.canonicalIdentifier) }) else { return }
+        let target = index + (towardLeadingEdge ? -1 : 1)
+        guard units.indices.contains(target) else { return }
+        let anchor = towardLeadingEdge ? target : target + 1
+        let before = units.indices.contains(anchor) ? units[anchor].memberIDs.first : nil
+        move(payload(for: item), to: section, before: before, appState: appState)
+    }
+
+    /// 录屏等临时活动图标由系统控制，其每次变化的标识不作为用户保存的布局。
+    static func isTransientSystemItem(_ identifier: String) -> Bool {
+        guard let parts = MenuBarItemTag.persistentIdentifierParts(identifier) else { return false }
+        return MenuBarItemTag(namespace: .string(parts.namespace), title: parts.title, instanceIndex: 0).isTransientIndicator
     }
 
     /// 将草稿合并到保存顺序中，未运行应用的记录继续保留。
@@ -132,10 +153,10 @@ final class LayoutDraftSession {
             items.map { ($0.canonicalIdentifier, section.rawValue) }
         }, uniquingKeysWith: { first, _ in first })
         for section in MenuBarSectionName.allCases {
-            let ids = rows[section, default: []].map(\.canonicalIdentifier)
+            let ids = rows[section, default: []].map(\.canonicalIdentifier).filter { !Self.isTransientSystemItem($0) }
             let base = Array(order[section.rawValue, default: []].filter { identifier in
                 let canonical = MenuBarItemTag.canonicalPersistentIdentifier(identifier)
-                return destinations[canonical].map { $0 == section.rawValue } ?? true
+                return !Self.isTransientSystemItem(canonical) && (destinations[canonical].map { $0 == section.rawValue } ?? true)
             }.map(MenuBarItemTag.canonicalPersistentIdentifier).uniqued())
             // 不在当前清单中的记录保留原槽位，只改草稿中真正移动的成员。
             order[section.rawValue] = LayoutEditorOrder.mergingAchievableOrder(ids, into: base)

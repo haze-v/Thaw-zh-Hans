@@ -281,18 +281,25 @@ struct LayoutItemListHeader: View {
     var filterAnchor: (NSView) -> Void = { _ in /* Does nothing until the owner sets it. */ }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: ThawSpacing.base) {
-            HStack(spacing: ThawSpacing.base) {
-                SettingsFilterField(prompt: "Filter items", clearLabel: "Clear filter", text: $query)
-                    .background(LayoutFilterAnchor(register: filterAnchor))
-                SettingsSearchResultCount(Text(LayoutItemListText.count(count, isFiltered: !query.trimmingCharacters(in: .whitespaces).isEmpty)))
-                    .rollingNumber(count)
-                    .fixedSize()
+        HStack(spacing: ThawSpacing.inset) {
+            SettingsFilterField(prompt: "Filter items", clearLabel: "Clear filter", text: $query)
+                .background(LayoutFilterAnchor(register: filterAnchor))
+                .frame(maxWidth: 280)
+            Picker("Show", selection: $scope) {
+                ForEach(offered, id: \.self) { scope in
+                    Text(scope.title).tag(scope)
+                }
             }
-            // A strip, because it narrows with the list; pills sized to their names don't.
-            ThawTabStrip(selection: $scope, items: offered.map { ThawSegment($0, title: $0.title) })
-                .accessibilityLabel("Show")
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 120)
+            Spacer(minLength: 0)
+            Text(LayoutItemListText.count(count, isFiltered: !query.trimmingCharacters(in: .whitespaces).isEmpty))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize()
         }
+        .controlSize(.small)
     }
 }
 

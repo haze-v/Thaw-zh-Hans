@@ -110,4 +110,33 @@ struct LayoutDraftSessionTests {
         #expect(controller.sectionOrderCalls.isEmpty)
         #expect(controller.sectionAssignments.isEmpty)
     }
+
+    @Test
+    func accessibleAdjacentMovesAlsoStayInTheDraft() {
+        let items = ["A", "B", "C"].map(LayoutEditorWorld.item)
+        let (world, controller) = world(items)
+        let draft = world.appState.layoutFeedback.draft
+        draft.begin(appState: world.appState)
+        draft.moveByOnePosition(items[2], towardLeadingEdge: true, in: .visible, appState: world.appState)
+        #expect(draft.rows[.visible]?.map(\.canonicalIdentifier) == [items[0], items[2], items[1]].map(\.canonicalIdentifier))
+        #expect(controller.sectionOrderCalls.isEmpty)
+        draft.moveByOnePosition(items[2], towardLeadingEdge: false, in: .visible, appState: world.appState)
+        #expect(!draft.hasChanges)
+    }
+
+    @Test
+    func movingIntoVisibleKeepsLeadingAndTrailingSystemItemsInPlace() {
+        let pill = LayoutEditorWorld.item(MenuBarItemTag(namespace: .menuBarAgent, title: "av-module-pill-test", instanceIndex: 0))
+        let app = LayoutEditorWorld.item("A")
+        let control = LayoutEditorWorld.item(MenuBarItemTag(namespace: .menuBarAgent, title: "com.apple.menuextra.controlcenter", instanceIndex: 0))
+        let hidden = LayoutEditorWorld.item("B")
+        let (world, controller) = world([pill, app, control])
+        world.seat([hidden], in: .hidden)
+        controller.authoredSections[hidden.uniqueIdentifier] = .hidden
+        let draft = world.appState.layoutFeedback.draft
+        draft.begin(appState: world.appState)
+        #expect(draft.move(draft.payload(for: hidden), to: .visible, before: nil, appState: world.appState))
+        #expect(draft.rows[.visible]?.map(\.canonicalIdentifier) == [pill, app, hidden, control].map(\.canonicalIdentifier))
+        #expect(draft.proposedOrder()["visible"] == [app, hidden, control].map(\.canonicalIdentifier))
+    }
 }

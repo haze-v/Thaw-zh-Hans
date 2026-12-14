@@ -98,6 +98,13 @@ struct LayoutDraftBars: View {
             content
                 .draggable(appState.layoutFeedback.draft.payload(for: item))
                 .contextMenu {
+                    Button("Move Left") {
+                        appState.layoutFeedback.draft.moveByOnePosition(item, towardLeadingEdge: true, in: section, appState: appState)
+                    }
+                    Button("Move Right") {
+                        appState.layoutFeedback.draft.moveByOnePosition(item, towardLeadingEdge: false, in: section, appState: appState)
+                    }
+                    Divider()
                     ForEach(MenuBarSectionName.allCases, id: \.self) { target in
                         if target != section, target != .alwaysHidden || appState.settings.layout.enableAlwaysHiddenSection {
                             Button(target.localizedName) {

@@ -15,6 +15,7 @@ struct LayoutDashboardSidePane: View {
     @Binding var pane: Pane
     /// False while the window is away from the bar it edits: the panes still show, but nothing changes.
     let isEditable: Bool
+    var includesItem = true
 
     enum Pane: CaseIterable, ThawTab {
         case item, groups, spacers, appleItems
@@ -48,7 +49,7 @@ struct LayoutDashboardSidePane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ThawTabStrip(selection: $pane, tabs: Pane.allCases)
+            ThawTabStrip(selection: $pane, tabs: Pane.allCases.filter { includesItem || $0 != .item })
                 .padding(ThawSpacing.base)
             Divider()
             if let tab = pane.tab {
@@ -70,7 +71,7 @@ struct LayoutDashboardSidePane: View {
         }
         // Picking an item means editing it.
         .onChange(of: selection.anchorItemID) { _, id in
-            if id != nil {
+            if includesItem, id != nil {
                 pane = .item
             }
         }
