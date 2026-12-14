@@ -54,7 +54,7 @@ struct MenuBarLayoutSettingsPane: View {
                 if LayoutBanner.allowsTips(beside: banner) {
                     LayoutMultiSelectTipView()
                     LayoutSuggestionCards(itemManager: itemManager)
-                        .disabled(appState.layoutFeedback.draft.isEditing || appState.layoutFeedback.screenLayouts.isApplying)
+                        .disabled(appState.layoutFeedback.draft.isEditing || appState.layoutFeedback.screenLayouts.isPreviewingOtherScreen)
                     if showsHideByDragHint {
                         ThawFirstRunHint(
                             systemImage: "hand.draw",
@@ -72,10 +72,10 @@ struct MenuBarLayoutSettingsPane: View {
                 canArrangeLayout: canArrangeLayout,
                 isHidingUnavailable: isHidingUnavailable
             )
-            .disabled(appState.layoutFeedback.draft.isEditing || appState.layoutFeedback.draft.isSaving || appState.layoutFeedback.screenLayouts.isApplying)
+            .disabled(appState.layoutFeedback.draft.isEditing || appState.layoutFeedback.draft.isSaving || appState.layoutFeedback.screenLayouts.isPreviewingOtherScreen)
         }
         .thawAnimation(ThawMotion.settle, value: showsHideByDragHint)
-        .modifier(LayoutUndoShortcuts(undoManager: appState.layoutUndo, isEditable: !appState.layoutFeedback.draft.isEditing && !appState.layoutFeedback.screenLayouts.isApplying))
+        .modifier(LayoutUndoShortcuts(undoManager: appState.layoutUndo, isEditable: !appState.layoutFeedback.draft.isEditing && !appState.layoutFeedback.screenLayouts.isPreviewingOtherScreen))
         .modifier(LayoutWarningSync(state: $warnings, itemManager: itemManager))
         .modifier(
             HiddenSectionOccupancySync(itemManager: itemManager) {

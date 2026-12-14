@@ -11,7 +11,7 @@ import MenuBarModel
 import SwiftUI
 import ThawUI
 
-/// 手动方案编辑器，仅显式应用或保存草稿时才改动所有屏幕共享的菜单栏。
+/// 布局页的草稿编辑器，只有保存按钮才会向实际菜单栏提交更改。
 struct LayoutDraftBars: View {
     @Environment(AppState.self) private var appState
 
@@ -22,7 +22,7 @@ struct LayoutDraftBars: View {
             screenLayoutPicker
             HStack {
                 if draft.isEditing {
-                    Text("Changes stay in this draft until Save applies them to all displays.")
+                    Text("Changes are kept in this draft until you save.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -30,7 +30,7 @@ struct LayoutDraftBars: View {
                         .disabled(draft.isSaving || store.layout(for: store.selected.other) == nil)
                     Button("Cancel") { draft.cancel() }
                         .disabled(draft.isSaving)
-                    Button("Save and Apply") {
+                    Button("Save") {
                         Task { await draft.save(appState: appState) }
                     }
                     .buttonStyle(.borderedProminent)
@@ -41,9 +41,6 @@ struct LayoutDraftBars: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Apply to All Displays") { Task { await store.applySelectedLayout(appState: appState) } }
-                        .disabled(store.isApplying || store.layout(for: store.selected) == nil)
-                    if store.isApplying { ProgressView().controlSize(.small) }
                     Button("Start Editing") { draft.begin(appState: appState, kind: store.selected) }
                         .buttonStyle(.borderedProminent)
                         .disabled(store.isApplying)
@@ -66,8 +63,9 @@ struct LayoutDraftBars: View {
         return VStack(alignment: .leading, spacing: 6) {
             Text("Current screen: \(store.activeDisplayName) (\(store.activeKind?.title ?? String(localized: "Unknown")))")
                 .font(.caption).foregroundStyle(.secondary)
-            Picker("Manual Preset", selection: Binding(get: { store.selected }, set: {
-                store.select($0)
+            Picker("Screen Layout", selection: Binding(get: { store.selected }, set: {
+                store.refreshActiveDisplay(followSelection: false)
+                store.selection = $0
                 appState.layoutFeedback.draft.message = nil
             })) {
                 ForEach(ScreenLayoutKind.allCases) { kind in Text(kind.title).tag(kind) }
@@ -75,19 +73,21 @@ struct LayoutDraftBars: View {
             .pickerStyle(.segmented)
             .frame(maxWidth: 300)
             .disabled(appState.layoutFeedback.draft.isEditing || store.isApplying)
-            Text("These are manual presets. Changing screens does not apply them. Applying affects all displays.")
+            Text(store.isPreviewingOtherScreen
+                ? "Previewing another screen type. Saving keeps this layout without changing the current menu bar."
+                : "The active screen chooses the layout. Both menu bars update together.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .onReceive(DistributedNotificationCenter.default().publisher(for: ScreenLayoutStore.changed)) { _ in store.reload() }
     }
 
-    /// 编辑时显示固定草稿，非编辑时预览所选方案，不把预览当作实际菜单栏。
+    /// 编辑期间读取固定快照，非编辑状态只展示当前清单。
     private func items(in section: MenuBarSectionName) -> [MenuBarItem] {
         if appState.layoutFeedback.draft.isEditing {
             return appState.layoutFeedback.draft.rows[section, default: []]
         }
         let store = appState.layoutFeedback.screenLayouts
-        if let layout = store.layout(for: store.selected) {
+        if store.isPreviewingOtherScreen, let layout = store.layout(for: store.selected) {
             return ScreenLayoutStore.rows(for: layout, items: appState.itemManager.managedItems)[section, default: []]
         }
         return LayoutDisplayedItems.items(

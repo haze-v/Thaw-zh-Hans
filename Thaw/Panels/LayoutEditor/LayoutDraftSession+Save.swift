@@ -13,6 +13,7 @@ extension LayoutDraftSession {
     /// 保存时一次提交成员和顺序，核对实际位置后再写入本地备份；失败时恢复原来的保存记录。
     func save(appState: AppState) async {
         guard isEditing, !isSaving, hasChanges else { return }
+        if saveForOtherScreen(appState: appState) { return }
         do { try validateTarget(appState: appState) } catch {
             message = error.localizedDescription
             return
@@ -38,12 +39,13 @@ extension LayoutDraftSession {
             guard await verifies(order: order, appState: appState) else { throw DraftSaveError.notApplied }
             if let layoutKind {
                 try appState.layoutFeedback.screenLayouts.save(ScreenLayout(order: order, assignments: assignments), for: layoutKind, replacing: originalScreenLayout)
+                appState.layoutFeedback.screenLayouts.lastAppliedContext = ScreenLayoutStore.currentContext
             } else {
                 try persist(order: order, assignments: assignments)
             }
             appState.itemManager.persistSavedSectionOrder()
             cancelAfterSave()
-            message = String(localized: "Layout saved and applied to all displays.")
+            message = String(localized: "Layout saved locally.")
         } catch {
             if applied {
                 let sameTarget = displayID == Bridging.getActiveMenuBarDisplayID() && spaceID == Bridging.getActiveSpaceID()

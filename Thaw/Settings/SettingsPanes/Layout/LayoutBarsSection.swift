@@ -47,7 +47,7 @@ struct LayoutBarsSection: View {
                         popOutButton
                     }
                 }
-                .disabled(appState.layoutFeedback.draft.isEditing || appState.layoutFeedback.screenLayouts.isApplying)
+                .disabled(appState.layoutFeedback.draft.isEditing || appState.layoutFeedback.screenLayouts.isPreviewingOtherScreen)
             }
         }
 

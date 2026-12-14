@@ -86,22 +86,30 @@ struct ScreenLayoutStoreTests {
     }
 
     @Test
-    func selectingManualPresetsNeverAppliesOrRewritesLayouts() throws {
+    func savingAnotherScreenTypeNeverAppliesToTheCurrentMenuBar() async {
         let (world, controller, _) = world()
-        let store = world.appState.layoutFeedback.screenLayouts
-        try store.save(first, for: .notched, replacing: nil)
-        try store.save(second, for: .unnotched, replacing: nil)
-        let before = Defaults.store.data(forKey: ScreenLayoutStore.defaultsKey)
-        store.select(.notched)
-        store.select(.unnotched)
-        #expect(Defaults.store.data(forKey: ScreenLayoutStore.defaultsKey) == before)
+        let kind = ScreenLayoutKind.current?.other ?? .notched
+        let draft = world.appState.layoutFeedback.draft
+        draft.begin(appState: world.appState, kind: kind)
+        await draft.save(appState: world.appState)
+        #expect(!draft.isEditing)
+        #expect(world.appState.layoutFeedback.screenLayouts.layout(for: kind) != nil)
         #expect(controller.sectionAssignments.isEmpty)
         #expect(controller.sectionOrderCalls.isEmpty)
-        #expect(ScreenLayoutStore().selected == .unnotched)
     }
 
     @Test
-    func manualApplyBlocksStartingAnOverlappingDraft() {
+    func editingAndExplicitBindingsTakePriorityOverAutomaticShapeLayouts() {
+        let profile = ProfileMetadata(id: UUID(), name: "Display", createdAt: .now, modifiedAt: .now, associatedDisplayUUID: "DISPLAY", associatedSpaceKey: "SPACE")
+        #expect(ScreenLayoutStore.allowsAutomaticSwitch(isEditing: false, focusFilterActive: false, profiles: [profile], space: "OTHER", display: "OTHER"))
+        #expect(!ScreenLayoutStore.allowsAutomaticSwitch(isEditing: true, focusFilterActive: false, profiles: [], space: nil, display: nil))
+        #expect(!ScreenLayoutStore.allowsAutomaticSwitch(isEditing: false, focusFilterActive: true, profiles: [], space: nil, display: nil))
+        #expect(!ScreenLayoutStore.allowsAutomaticSwitch(isEditing: false, focusFilterActive: false, profiles: [profile], space: "SPACE", display: "OTHER"))
+        #expect(!ScreenLayoutStore.allowsAutomaticSwitch(isEditing: false, focusFilterActive: false, profiles: [profile], space: "OTHER", display: "DISPLAY"))
+    }
+
+    @Test
+    func automaticApplyBlocksStartingAnOverlappingDraft() {
         let (world, controller, _) = world()
         let store = world.appState.layoutFeedback.screenLayouts
         store.activeApplyCount = 1
@@ -121,29 +129,43 @@ struct ScreenLayoutStoreTests {
     }
 
     @Test
-    func focusSwitchChangesTheScreenLabelButNotTheManualPlanOrMenuBar() throws {
-        let (world, controller, _) = world()
-        let store = world.appState.layoutFeedback.screenLayouts
-        try store.save(first, for: .notched, replacing: nil)
-        try store.save(second, for: .unnotched, replacing: nil)
-        store.select(.notched)
-        let original = Defaults.store.data(forKey: ScreenLayoutStore.defaultsKey)
+    func focusSwitchUpdatesSelectionWithoutScreenParameterChanges() {
+        let store = ScreenLayoutStore()
         var display: UInt32 = 900
-        store.observeDisplay(display, isBuiltIn: true, name: "Internal")
+        store.observeDisplay(display, isBuiltIn: true, name: "Internal", followSelection: true)
         let watcher = ActiveMenuBarDisplayWatcher(readDisplayID: { display })
-        watcher.onChange = { store.observeDisplay(display, isBuiltIn: display == 900, name: "External") }
+        watcher.onChange = {
+            store.observeDisplay(display, isBuiltIn: display == 900, name: "External", followSelection: true)
+        }
         watcher.check()
+        store.selection = .notched
+        store.lastAppliedContext = "old-screen"
+        store.lastAttemptContext = "old-screen"
         display = 901
         watcher.check()
+        #expect(store.activeDisplayID == 901)
         #expect(store.activeKind == .unnotched)
-        #expect(store.selected == .notched)
+        #expect(store.selected == .unnotched)
+        #expect(!store.isPreviewingOtherScreen)
+        #expect(store.lastAppliedContext == nil)
+        #expect(store.lastAttemptContext == nil)
         display = 900
         watcher.check()
-        #expect(store.activeKind == .notched)
         #expect(store.selected == .notched)
-        #expect(Defaults.store.data(forKey: ScreenLayoutStore.defaultsKey) == original)
-        #expect(controller.sectionAssignments.isEmpty)
-        #expect(controller.sectionOrderCalls.isEmpty)
+    }
+
+    @Test
+    func switchingScreensCancelsTheOldApplyButPreservesAnEditingPreview() {
+        let store = ScreenLayoutStore()
+        store.observeDisplay(900, isBuiltIn: true, name: "Internal", followSelection: true)
+        store.selection = .notched
+        let oldTask = Task { !Task.isCancelled }
+        store.automaticApplyTask = oldTask
+        store.observeDisplay(901, isBuiltIn: false, name: "External", followSelection: false)
+        #expect(oldTask.isCancelled)
+        #expect(store.activeKind == .unnotched)
+        #expect(store.selected == .notched)
+        #expect(store.isPreviewingOtherScreen)
     }
 
     private func world() -> (LayoutEditorWorld, RecordingSectionController, [MenuBarItem]) {

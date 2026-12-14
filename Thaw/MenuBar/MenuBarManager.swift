@@ -325,9 +325,9 @@ final class MenuBarManager {
         } refreshControls: { [weak self] in
             self?.updateControlItemStates()
         }
-        activeDisplayWatcher?.isNeeded = { [settings = appState.settings.displaySettings, navigation = appState.navigationState] in
+        activeDisplayWatcher?.isNeeded = { [settings = appState.settings.displaySettings, navigation = appState.navigationState, layouts = appState.layoutFeedback.screenLayouts] in
             navigation.isSettingsPresented || navigation.hasVisibleCaptureUI ||
-                settings.wideDisplayRule.isEnabled || settings.isAlwaysShowEnabledOnAnyDisplay
+                settings.wideDisplayRule.isEnabled || settings.isAlwaysShowEnabledOnAnyDisplay || !layouts.layouts.isEmpty
         }
         activeDisplayWatcher?.onChange = { [weak self, weak itemManager = appState.itemManager, weak appState] in
             itemManager?.barSettling.note(.barLayoutShifted)

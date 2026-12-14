@@ -26,7 +26,7 @@ the items under New and Fixed.
 
 ### Changed
 
-- Keep two manual presets, named for screens with and without a notch. Preview and copy either without moving live icons; Save and Apply commits the draft once to the shared menu bar on all displays.
+- Save separate layouts for screens with and without a notch directly in Layout, preview either without moving live icons, and copy the other layout into a cancellable draft. The active screen chooses the shared menu bar layout, unless a Focus, Space or explicit display profile takes priority.
 
 - Compact the Layout window's item list and filters, open item details only after selection, and move advanced tools into a separate panel.
 - Edit Layout in a frozen draft with Start Editing, Save and Cancel. Dragging does not change the menu bar until Save, which verifies the result and keeps a local backup.
@@ -35,7 +35,7 @@ the items under New and Fixed.
 
 ### Fixed
 
-- Stop focus-driven global layout switching. Keep both saved presets and apply only after an explicit click; label clearly that applying changes all displays, since the current backend does not isolate native menu bar layouts per display.
+- Apply screen layouts when menu bar focus moves between displays, including with Settings closed; use the built-in display for the notch layout and all external displays for the notch-free layout. Cancel obsolete applies, refresh the screen label and only mark an apply successful after verification.
 
 - Keep temporary microphone, camera and live activity indicators out of layout ordering and saved-layout membership verification.
 
