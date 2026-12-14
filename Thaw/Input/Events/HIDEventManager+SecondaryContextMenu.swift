@@ -62,6 +62,24 @@ extension HIDEventManager {
         pending.item.showContextMenu(at: releaseLocation)
     }
 
+    /// Records the Thaw icon's press-time modifiers, or clears a stale record
+    /// for any other press: the forwarded activation lands after the mouse-up.
+    func recordControlItemPressModifiers(_ event: NSEvent, appState: AppState) {
+        guard let controlItem = appState.menuBarManager.section(withName: .visible)?.controlItem else {
+            return
+        }
+        guard event.modifierFlags.contains(.option) else {
+            controlItem.recordPrimaryPressModifiers(nil)
+            return
+        }
+        let clickLocation = NSEvent.mouseLocation
+        controlItem.recordPrimaryPressModifiers(
+            pressLandsOnControlItem(controlItem, appState: appState, clickLocation: clickLocation)
+                ? event.modifierFlags
+                : nil
+        )
+    }
+
     /// Whether the press is on the Thaw icon on the display under the pointer.
     /// The status item window sits on one display; macOS 27 draws the icon on all of them.
     func pressLandsOnControlItem(

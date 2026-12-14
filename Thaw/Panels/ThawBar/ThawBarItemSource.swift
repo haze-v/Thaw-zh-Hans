@@ -31,14 +31,23 @@ final class ThawBarItemSource: ThawBarSource {
         }
     }
 
-    func entries(on _: CGDirectDisplayID) -> [ThawBarEntry] {
-        ThawBarItems.items(
+    func entries(on display: CGDirectDisplayID) -> [ThawBarEntry] {
+        let items = ThawBarItems.items(
             in: section,
             folderMembers: folderMembers,
             itemManager: appState.itemManager,
             menuBarManager: appState.menuBarManager
         )
-        .map(ThawBarEntry.init)
+        let manager = appState.itemManager
+        guard section == .hidden, folderMembers == nil, manager.itemDisplayID == display,
+              appState.menuBarManager.sectionController.isNativeOverflowActive(on: display)
+        else { return items.map(ThawBarEntry.init) }
+
+        // 把系统挤出菜单栏的图标和 Thaw 隐藏图标放在一栏，不更改归属。
+        let overflowed = ThawBarItems.items(in: .visible, itemManager: manager, menuBarManager: appState.menuBarManager)
+            .filter { manager.itemsNotShownOnBarTags.contains($0.tag) }
+        var seen = Set<String>()
+        return (items + overflowed).filter { seen.insert($0.canonicalIdentifier).inserted }.map(ThawBarEntry.init)
     }
 
     var hasFoundItems: Bool {

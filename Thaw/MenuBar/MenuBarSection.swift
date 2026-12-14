@@ -237,7 +237,7 @@ final class MenuBarSection {
     }
 
     /// eventScreen is the display a pointer reveal happened on; without one, the active menu bar's.
-    func show(triggeredByHotkey: Bool = false, forcingInline: Bool = false, on eventScreen: NSScreen? = nil) {
+    func show(triggeredByHotkey: Bool = false, forcingInline: Bool = false, on eventScreen: NSScreen? = nil, forcingThawBar: Bool = false) {
         // Only the hover path marks its reveal after return to select the shorter hover hide.
         appState?.hidEventManager.isHoverReveal = false
         guard let menuBarManager, isEnabled, isHidden else {
@@ -252,7 +252,7 @@ final class MenuBarSection {
         // ThawBarPanel captures glyphs during a brief reveal and forwards clicks through revealClickAndConceal.
         // Use it when requested or when inline items would be unreachable behind native overflow.
         let revealScreen = eventScreen ?? screenForThawBar
-        let useThawBar = usesThawBar(on: revealScreen)
+        let useThawBar = forcingThawBar || usesThawBar(on: revealScreen)
         let overflowsInline = !useThawBar && (revealScreen.map { overflowsInline(on: $0) } ?? false)
         if overflowsInline {
             diagLog.info("show(\(name.logString)): the items do not fit inline; using the Thaw Bar")

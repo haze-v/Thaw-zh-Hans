@@ -302,24 +302,6 @@ final class HIDEventManager {
         handleSmartRehide(with: event, appState: appState, screen: screen)
     }
 
-    /// Records the Thaw icon's press-time modifiers, or clears a stale record
-    /// for any other press: the forwarded activation lands after the mouse-up.
-    private func recordControlItemPressModifiers(_ event: NSEvent, appState: AppState) {
-        guard let controlItem = appState.menuBarManager.section(withName: .visible)?.controlItem else {
-            return
-        }
-        guard event.modifierFlags.contains(.option) else {
-            controlItem.recordPrimaryPressModifiers(nil)
-            return
-        }
-        let clickLocation = NSEvent.mouseLocation
-        controlItem.recordPrimaryPressModifiers(
-            pressLandsOnControlItem(controlItem, appState: appState, clickLocation: clickLocation)
-                ? event.modifierFlags
-                : nil
-        )
-    }
-
     /// The right-press pipeline: the control item claims the press first, and
     /// only otherwise does the empty-space context menu get a chance.
     private func receiveRightMouseDown(_ event: NSEvent, appState: AppState, screen: NSScreen) {
@@ -491,6 +473,18 @@ final class HIDEventManager {
         return nil
     }
 
+    @ObservationIgnored var ownsOverflowMouseUp = false
+    @ObservationIgnored private lazy var overflowActivationTap = EventTap(
+        label: "overflowActivationTap",
+        types: [.leftMouseDown, .leftMouseUp],
+        location: .sessionEventTap,
+        placement: .headInsertEventTap,
+        option: .defaultTap
+    ) { [weak self] _, event in
+        guard let self else { return event }
+        return handleOverflowActivation(event)
+    }
+
     /// Opened on first need, so a Native setup never opens a Clock tap.
     @ObservationIgnored
     var openedClockActivationTap: EventTap?
@@ -523,6 +517,7 @@ final class HIDEventManager {
         rightMouseUpMonitor,
         mouseDraggedMonitor,
         scrollWheelMonitor,
+        overflowActivationTap,
     ]
 
     // MARK: Setup
