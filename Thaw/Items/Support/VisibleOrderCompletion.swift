@@ -19,7 +19,8 @@ enum VisibleOrderCompletion {
     ) -> [String] {
         items
             .filter {
-                $0.isPhysicallyOrderable(experimentalSystemItemHiding: experimentalSystemItemHiding) &&
+                !$0.tag.isTransientIndicator &&
+                    $0.isPhysicallyOrderable(experimentalSystemItemHiding: experimentalSystemItemHiding) &&
                     ($0.tag.matchesVisibleControlItem ||
                         (MenuBarLayoutPlannerProvider.current.isEligibleForSectionOrder($0, section: .visible) &&
                             controller.section(for: $0) == .visible))

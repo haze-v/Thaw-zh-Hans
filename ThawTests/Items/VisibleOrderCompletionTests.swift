@@ -45,6 +45,21 @@ struct VisibleOrderCompletionTests {
         #expect(completed == order)
     }
 
+    @Test("录音指示不会被重新加入用户保存的顺序")
+    func excludesAudioVideoIndicator() {
+        let a = item("com.example.a", windowID: 1, x: 100)
+        let indicator = ItemsFixture.item("av-module-pill-test", bundle: "com.apple.MenuBarAgent", x: 140, windowID: 2)
+        let b = item("com.example.b", windowID: 3, x: 180)
+        let completed = VisibleOrderCompletion.completed(
+            [b.uniqueIdentifier, a.uniqueIdentifier],
+            liveItems: [a, indicator, b],
+            controller: InertSectionController(),
+            experimentalSystemItemHiding: true
+        )
+        #expect(indicator.tag.isTransientIndicator)
+        #expect(completed == [b.uniqueIdentifier, a.uniqueIdentifier])
+    }
+
     @Test("Thaw's Visible control is named even though it is not eligible for section order")
     func visibleControlIsNamed() {
         let a = item("com.example.a", windowID: 1, x: 100)

@@ -149,7 +149,7 @@ extension LayoutDraftSession {
     private func assignmentsMatch(appState: AppState) -> Bool {
         let controller = appState.menuBarManager.sectionController
         return rows.allSatisfy { section, items in
-            items.allSatisfy { controller.authoredSection(for: $0.canonicalIdentifier) == section }
+            items.allSatisfy { $0.tag.isTransientIndicator || controller.authoredSection(for: $0.canonicalIdentifier) == section }
         }
     }
 

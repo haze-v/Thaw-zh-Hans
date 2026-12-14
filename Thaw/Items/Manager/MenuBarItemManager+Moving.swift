@@ -1220,7 +1220,8 @@ extension MenuBarItemManager {
         items: [MenuBarItem]
     ) -> Bool {
         let sectionItems = items.filter {
-            MenuBarLayoutPlannerProvider.current.isEligibleForSectionOrder($0, section: section) &&
+            !$0.tag.isTransientIndicator &&
+                MenuBarLayoutPlannerProvider.current.isEligibleForSectionOrder($0, section: section) &&
                 controller.section(for: $0) == section
         }
         // The write completed a Visible order the same way, so judge it the same way.
@@ -1398,9 +1399,7 @@ extension MenuBarItemManager {
                 visibleOverride: visibleOrderOverride,
                 sectionOf: controller.section(for:)
             )
-            guard desiredOrder.count > 1 else {
-                continue
-            }
+            guard desiredOrder.count > 1 else { continue }
 
             // Visible takes its items from the wait below, so a full read here is thrown away.
             var liveItems = section == .visible ? [] : await MenuBarItem.getMenuBarItems()
@@ -1410,7 +1409,7 @@ extension MenuBarItemManager {
             // Wait, bounded, until every visible member is live.
             if section == .visible {
                 let republished = await awaitVisibleMembersRepublished(desiredOrder: desiredOrder)
-                liveItems = republished.liveItems
+                liveItems = republished.liveItems.filter { !$0.tag.isTransientIndicator }
                 desiredOrder = VisibleOrderCompletion.completed(
                     republished.desiredOrder,
                     liveItems: liveItems,
@@ -1449,7 +1448,8 @@ extension MenuBarItemManager {
             /// dragged. Keep them out of both plans and postcondition checks.
             func plannableItems(in items: [MenuBarItem]) -> [MenuBarItem] {
                 let sectionItems = items.filter {
-                    MenuBarLayoutPlannerProvider.current.isEligibleForSectionOrder($0, section: section) &&
+                    !$0.tag.isTransientIndicator &&
+                        MenuBarLayoutPlannerProvider.current.isEligibleForSectionOrder($0, section: section) &&
                         controller.section(for: $0) == section
                 }
                 // Asked once per item: the answer costs a process lookup and a read of another app's settings.
