@@ -78,4 +78,28 @@ struct LayoutUndoShortcutsTests {
         #expect(log.entries == ["typing"])
         #expect(history.canRedo)
     }
+
+    @Test("预览和草稿期间不能通过撤销或重做改动真实布局")
+    func previewKeepsHistoryUntouched() {
+        let log = Log()
+        let history = Self.manager(named: "layout", log: log)
+        LayoutUndoShortcuts.step(redo: false, typing: nil, history: history, isEditable: false)
+        #expect(log.entries.isEmpty)
+        history.undo()
+        log.entries.removeAll()
+        LayoutUndoShortcuts.step(redo: true, typing: nil, history: history, isEditable: false)
+        #expect(log.entries.isEmpty)
+        #expect(history.canRedo)
+    }
+
+    @Test("预览期间仍能撤销输入，但输入撤销耗尽后不回退到真实布局")
+    func previewAllowsTypingOnly() {
+        let log = Log()
+        let typing = Self.manager(named: "typing", log: log)
+        let history = Self.manager(named: "layout", log: log)
+        LayoutUndoShortcuts.step(redo: false, typing: typing, history: history, isEditable: false)
+        LayoutUndoShortcuts.step(redo: false, typing: typing, history: history, isEditable: false)
+        #expect(log.entries == ["typing"])
+        #expect(history.canUndo)
+    }
 }

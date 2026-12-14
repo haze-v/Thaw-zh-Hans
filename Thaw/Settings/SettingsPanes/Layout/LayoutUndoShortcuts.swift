@@ -13,13 +13,14 @@ import SwiftUI
 /// Typing in a field, such as a group name, undoes the typing first, as in the Layout window.
 struct LayoutUndoShortcuts: ViewModifier {
     let undoManager: UndoManager
+    var isEditable = true
 
     func body(content: Content) -> some View {
         content.background {
             Group {
-                Button("Undo") { Self.step(redo: false, typing: Self.typingUndoManager, history: undoManager) }
+                Button("Undo") { Self.step(redo: false, typing: Self.typingUndoManager, history: undoManager, isEditable: isEditable) }
                     .keyboardShortcut("z", modifiers: .command)
-                Button("Redo") { Self.step(redo: true, typing: Self.typingUndoManager, history: undoManager) }
+                Button("Redo") { Self.step(redo: true, typing: Self.typingUndoManager, history: undoManager, isEditable: isEditable) }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             .hidden()
@@ -34,7 +35,8 @@ struct LayoutUndoShortcuts: ViewModifier {
     }
 
     /// Steps the typing while it has a step to take; otherwise the layout's history.
-    static func step(redo: Bool, typing: UndoManager?, history: UndoManager) {
+    static func step(redo: Bool, typing: UndoManager?, history: UndoManager, isEditable: Bool = true) {
+        guard isEditable || (typing.map { redo ? $0.canRedo : $0.canUndo } ?? false) else { return }
         let manager = if let typing, redo ? typing.canRedo : typing.canUndo { typing } else { history }
         if redo {
             manager.redo()

@@ -22,6 +22,7 @@ import MenuBarModel
 final class LayoutBarFeedbackCenter {
     /// 布局窗口共享一份草稿和提示，避免打开第二个窗口覆盖正在编辑的顺序。
     let draft = LayoutDraftSession()
+    let screenLayouts = ScreenLayoutStore()
 
     nonisolated struct Refusal: Identifiable, Equatable, Sendable {
         let id = UUID()

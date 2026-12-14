@@ -19,6 +19,10 @@ final class LayoutDraftSession {
 
     private(set) var isEditing = false
     var isSaving = false
+    private(set) var layoutKind: ScreenLayoutKind?
+    private(set) var baseLayout: ScreenLayout?
+    private(set) var originalScreenLayout: ScreenLayout?
+    private(set) var needsInitialSave = false
     var message: String?
     private(set) var rows: [MenuBarSectionName: [MenuBarItem]] = [:]
     private(set) var token = UUID().uuidString
@@ -29,14 +33,14 @@ final class LayoutDraftSession {
     private(set) var originalRows: [MenuBarSectionName: [MenuBarItem]] = [:]
 
     var hasChanges: Bool {
-        MenuBarSectionName.allCases.contains {
+        needsInitialSave || MenuBarSectionName.allCases.contains {
             rows[$0, default: []].map(\.canonicalIdentifier) != originalRows[$0, default: []].map(\.canonicalIdentifier)
         }
     }
 
     /// 固定当前显示器、空间、成员和顺序，之后的扫描不会覆盖草稿。
-    func begin(appState: AppState) {
-        guard !isEditing, !isSaving else { return }
+    func begin(appState: AppState, kind: ScreenLayoutKind? = nil) {
+        guard !isEditing, !isSaving, !appState.layoutFeedback.screenLayouts.isApplying else { return }
         let controller = appState.menuBarManager.sectionController
         let items = RecoveredItemAliases.removing(from: appState.itemManager.managedItems)
             .filter { !appState.menuBarManager.systemExtraTakeover.replacedOriginalIdentifiers.contains($0.canonicalIdentifier) }
@@ -47,11 +51,18 @@ final class LayoutDraftSession {
         for section in MenuBarSectionName.allCases {
             let members = items.filter { controller.authoredSection(for: $0.uniqueIdentifier) == section }
             let byID = Dictionary(members.map { ($0.canonicalIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
-            let saved = controller.sectionItemOrder[section] ?? []
+            let saved = kind == nil ? (controller.sectionItemOrder[section] ?? []) : members.map(\.canonicalIdentifier)
             let order = LayoutEditorOrder.completingOrder(saved, withLive: members.map(\.canonicalIdentifier))
             rows[section] = order.compactMap { byID[MenuBarItemTag.canonicalPersistentIdentifier($0)] }
                 .uniqued(on: \.canonicalIdentifier)
         }
+        layoutKind = kind
+        let store = appState.layoutFeedback.screenLayouts
+        store.reload()
+        baseLayout = kind.flatMap { store.layout(for: $0) }
+        originalScreenLayout = baseLayout
+        needsInitialSave = kind != nil && baseLayout == nil
+        if let baseLayout { rows = ScreenLayoutStore.rows(for: baseLayout, items: items) }
         originalRows = rows
         displayID = Bridging.getActiveMenuBarDisplayID()
         spaceID = Bridging.getActiveSpaceID()
@@ -68,7 +79,26 @@ final class LayoutDraftSession {
         if Self.activeSession === self { Self.activeSession = nil }
         rows = [:]
         originalRows = [:]
+        layoutKind = nil
+        baseLayout = nil
+        originalScreenLayout = nil
+        needsInitialSave = false
         message = nil
+    }
+
+    /// 复制只修改当前草稿，不写入另一套方案，也不触发菜单栏移动。
+    func copyOtherScreenLayout(appState: AppState) {
+        guard isEditing, !isSaving, let layoutKind else { return }
+        let store = appState.layoutFeedback.screenLayouts
+        store.reload()
+        guard let source = store.layout(for: layoutKind.other) else {
+            message = String(localized: "Save the other screen layout before copying it.")
+            return
+        }
+        baseLayout = source
+        rows = ScreenLayoutStore.rows(for: source, items: RecoveredItemAliases.removing(from: appState.itemManager.managedItems))
+        needsInitialSave = true
+        message = String(localized: "Copied into this draft. Save to keep it, or Cancel to discard it.")
     }
 
     /// 生成仅对本次编辑有效的拖放内容，拒绝其他应用和过期草稿的拖放。
@@ -88,7 +118,7 @@ final class LayoutDraftSession {
         let indices = groups.first { $0.memberIndices.contains(index) }?.memberIndices ?? [index]
         let moving = indices.sorted().compactMap { sourceItems.indices.contains($0) ? sourceItems[$0] : nil }
         let experimental = appState.settings.layout.enableExperimentalSystemItemHiding
-        guard moving.allSatisfy({ !$0.isControlItem || $0.tag.matchesVisibleControlItem }),
+        guard moving.allSatisfy({ !$0.tag.isTransientIndicator && (!$0.isControlItem || $0.tag.matchesVisibleControlItem) }),
               moving.allSatisfy({ !$0.tag.matchesVisibleControlItem || section == .visible }),
               moving.allSatisfy({ MenuBarBackendProvider.current.canAssign($0, to: section, experimentalSystemItemHiding: experimental) })
         else {
@@ -148,7 +178,7 @@ final class LayoutDraftSession {
 
     /// 将草稿合并到保存顺序中，未运行应用的记录继续保留。
     func proposedOrder() -> [String: [String]] {
-        var order = originalOrder
+        var order = baseLayout?.order ?? originalOrder
         let destinations = Dictionary(rows.flatMap { section, items in
             items.map { ($0.canonicalIdentifier, section.rawValue) }
         }, uniquingKeysWith: { first, _ in first })

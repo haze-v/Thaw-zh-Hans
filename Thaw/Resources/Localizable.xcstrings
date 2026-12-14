@@ -1,6 +1,116 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "With Notch" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有刘海"
+          }
+        }
+      }
+    },
+    "Without Notch" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无刘海"
+          }
+        }
+      }
+    },
+    "Screen Layout" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕布局"
+          }
+        }
+      }
+    },
+    "Copy Other Layout" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制另一份"
+          }
+        }
+      }
+    },
+    "Previewing another screen type. Saving keeps this layout without changing the current menu bar." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预览另一类屏幕的布局，保存不会改变当前菜单栏。"
+          }
+        }
+      }
+    },
+    "This layout applies to the current screen type. Saved layouts switch automatically with the active menu bar." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前屏幕使用这套布局，切屏时自动切换已保存的布局。"
+          }
+        }
+      }
+    },
+    "Layout saved locally. It will apply on a matching screen." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "布局已保存，切到匹配的屏幕时生效。"
+          }
+        }
+      }
+    },
+    "Save the other screen layout before copying it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先保存另一份布局，再进行复制。"
+          }
+        }
+      }
+    },
+    "Copied into this draft. Save to keep it, or Cancel to discard it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已复制到当前草稿，保存后保留，取消则丢弃。"
+          }
+        }
+      }
+    },
+    "This screen layout changed in another window. Cancel and start editing again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此布局已在其他窗口更改，请取消后重新开始修改。"
+          }
+        }
+      }
+    },
+    "The screen layout could not be verified. Open Layout to review it before saving." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕布局未通过核对，请打开布局页检查后再保存。"
+          }
+        }
+      }
+    },
     "" : {
       "localizations" : {
         "zh-Hans" : {

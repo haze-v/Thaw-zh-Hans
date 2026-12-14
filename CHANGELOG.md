@@ -26,6 +26,8 @@ the items under New and Fixed.
 
 ### Changed
 
+- Save separate layouts for screens with and without a notch directly in Layout, preview either without moving live icons, and copy the other layout into a cancellable draft. Saved layouts follow the active screen unless a Focus, Space or explicit display profile takes priority.
+
 - Compact the Layout window's item list and filters, open item details only after selection, and move advanced tools into a separate panel.
 - Edit Layout in a frozen draft with Start Editing, Save and Cancel. Dragging does not change the menu bar until Save, which verifies the result and keeps a local backup.
 - Merge Thaw 3.0.0 into the Simplified Chinese edition, retain matching translations, and translate 412 new or uncataloged interface strings.

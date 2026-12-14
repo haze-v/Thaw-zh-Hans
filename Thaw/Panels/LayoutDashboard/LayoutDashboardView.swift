@@ -60,7 +60,7 @@ struct LayoutDashboardView: View {
         }
         .navigationTitle("Layout")
         .navigationSubtitle(LayoutDashboardText.title(profileName: model.profileName))
-        .toolbar { LayoutDashboardToolbar(model: model, isEditing: appState.layoutFeedback.draft.isEditing) }
+        .toolbar { LayoutDashboardToolbar(model: model, isEditing: appState.layoutFeedback.draft.isEditing || appState.layoutFeedback.screenLayouts.isPreviewingOtherScreen) }
         .modifier(LayoutWarningSync(state: $warnings, itemManager: appState.itemManager))
         .environment(appState)
     }
@@ -100,7 +100,7 @@ struct LayoutDashboardView: View {
                     if model.sidePane == .item { model.sidePane = .groups }
                     showsAdvancedSettings = true
                 }
-                .disabled(appState.layoutFeedback.draft.isEditing)
+                .disabled(appState.layoutFeedback.draft.isEditing || appState.layoutFeedback.screenLayouts.isPreviewingOtherScreen)
             }
             .buttonStyle(.borderless)
             .padding(.horizontal, ThawSpacing.inset)
@@ -110,7 +110,7 @@ struct LayoutDashboardView: View {
                     selection: model.selection,
                     query: $model.filterText,
                     scope: $model.scope,
-                    isEditable: model.pin.isEditable && !appState.layoutFeedback.draft.isEditing,
+                    isEditable: model.pin.isEditable && !appState.layoutFeedback.draft.isEditing && !appState.layoutFeedback.screenLayouts.isPreviewingOtherScreen,
                     showEditor: { model.sidePane = .item },
                     close: { NSApp.keyWindow?.performClose(nil) },
                     filterAnchor: { model.filterAnchor = $0 }
@@ -122,7 +122,7 @@ struct LayoutDashboardView: View {
                             .font(.headline)
                             .padding(ThawSpacing.inset)
                         Divider()
-                        LayoutItemEditor(selection: model.selection, isEditable: model.pin.isEditable && !appState.layoutFeedback.draft.isEditing)
+                        LayoutItemEditor(selection: model.selection, isEditable: model.pin.isEditable && !appState.layoutFeedback.draft.isEditing && !appState.layoutFeedback.screenLayouts.isPreviewingOtherScreen)
                     }
                     .frame(minWidth: 320, idealWidth: 360, maxWidth: 420)
                 }
@@ -132,7 +132,7 @@ struct LayoutDashboardView: View {
             LayoutAdvancedSettingsSheet(
                 selection: model.selection,
                 pane: $model.sidePane,
-                isEditable: model.pin.isEditable && !appState.layoutFeedback.draft.isEditing
+                isEditable: model.pin.isEditable && !appState.layoutFeedback.draft.isEditing && !appState.layoutFeedback.screenLayouts.isPreviewingOtherScreen
             )
             .environment(appState)
         }

@@ -13,6 +13,7 @@ extension LayoutDraftSession {
     /// 保存时一次提交成员和顺序，核对实际位置后再写入本地备份；失败时恢复原来的保存记录。
     func save(appState: AppState) async {
         guard isEditing, !isSaving, hasChanges else { return }
+        if saveForOtherScreen(appState: appState) { return }
         do { try validateTarget(appState: appState) } catch {
             message = error.localizedDescription
             return
@@ -25,12 +26,7 @@ extension LayoutDraftSession {
         isSaving = true
         defer { isSaving = false }
         let order = proposedOrder()
-        var assignments = originalAssignments.filter { !Self.isTransientSystemItem($0.key) }
-        for (section, members) in rows {
-            for item in members where !item.tag.isTransientIndicator {
-                assignments[item.canonicalIdentifier] = section.rawValue
-            }
-        }
+        let assignments = proposedLayout().assignments
         let previousOrder = appState.itemManager.savedSectionOrder
         let previousAssignments = currentAssignments
         var applied = false
@@ -38,10 +34,15 @@ extension LayoutDraftSession {
             try await validateInventory(visibleIDs: visibleIDs)
             try validateTarget(appState: appState)
             applied = true
-            let accepted = await apply(order: order, assignments: assignments, appState: appState)
+            let accepted = await Self.apply(layout: ScreenLayout(order: order, assignments: assignments), appState: appState)
             guard accepted, !Task.isCancelled else { throw DraftSaveError.notApplied }
             guard await verifies(order: order, appState: appState) else { throw DraftSaveError.notApplied }
-            try persist(order: order, assignments: assignments)
+            if let layoutKind {
+                try appState.layoutFeedback.screenLayouts.save(ScreenLayout(order: order, assignments: assignments), for: layoutKind, replacing: originalScreenLayout)
+                appState.layoutFeedback.screenLayouts.lastAppliedContext = ScreenLayoutStore.currentContext
+            } else {
+                try persist(order: order, assignments: assignments)
+            }
             appState.itemManager.persistSavedSectionOrder()
             cancelAfterSave()
             message = String(localized: "Layout saved locally.")
@@ -91,15 +92,15 @@ extension LayoutDraftSession {
     }
 
     /// 使用现有的整份布局应用入口，防止逐个拖放触发后台顺序修复。
-    private func apply(order: [String: [String]], assignments: [String: String], appState: AppState) async -> Bool {
+    static func apply(layout: ScreenLayout, appState: AppState) async -> Bool {
         await ExplicitLayoutEdit.$isActive.withValue(true) {
             let manager = appState.itemManager
             guard await manager.applyProfileLayout(
                 pinnedHidden: appState.itemManager.pinnedHiddenBundleIDs,
                 pinnedAlwaysHidden: appState.itemManager.pinnedAlwaysHiddenBundleIDs,
-                sectionOrder: order,
-                itemSectionMap: assignments,
-                itemOrder: order
+                sectionOrder: layout.order,
+                itemSectionMap: layout.assignments,
+                itemOrder: layout.order
             ) else { return false }
             // 手动模式拒绝方案自动重排，保存草稿还需以用户编辑的身份提交实际顺序。
             guard let hold = await manager.repairs.enterForUserEdit() else { return false }
@@ -107,7 +108,7 @@ extension LayoutDraftSession {
             await manager.applySectionItemOrder(
                 sections: [.visible],
                 controller: appState.menuBarManager.sectionController,
-                visibleOrderOverride: order[MenuBarSectionName.visible.rawValue],
+                visibleOrderOverride: layout.order[MenuBarSectionName.visible.rawValue],
                 reason: .userReorder,
                 permit: StoreWritePermit(hold)
             )
@@ -117,7 +118,7 @@ extension LayoutDraftSession {
 
     /// 回滚同样需要核对实际顺序，不能把已派发当作恢复成功。
     private func restore(order: [String: [String]], assignments: [String: String], appState: AppState) async -> Bool {
-        guard await apply(order: order, assignments: assignments, appState: appState) else { return false }
+        guard await Self.apply(layout: ScreenLayout(order: order, assignments: assignments), appState: appState) else { return false }
         return await verifies(order: order, appState: appState, checkDraftAssignments: false)
     }
 

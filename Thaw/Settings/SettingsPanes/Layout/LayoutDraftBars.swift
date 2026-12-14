@@ -17,13 +17,17 @@ struct LayoutDraftBars: View {
 
     var body: some View {
         let draft = appState.layoutFeedback.draft
+        let store = appState.layoutFeedback.screenLayouts
         VStack(alignment: .leading, spacing: 16) {
+            screenLayoutPicker
             HStack {
                 if draft.isEditing {
                     Text("Changes are kept in this draft until you save.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
+                    Button("Copy Other Layout", systemImage: "doc.on.doc") { draft.copyOtherScreenLayout(appState: appState) }
+                        .disabled(draft.isSaving || store.layout(for: store.selected.other) == nil)
                     Button("Cancel") { draft.cancel() }
                         .disabled(draft.isSaving)
                     Button("Save") {
@@ -37,8 +41,9 @@ struct LayoutDraftBars: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Start Editing") { draft.begin(appState: appState) }
+                    Button("Start Editing") { draft.begin(appState: appState, kind: store.selected) }
                         .buttonStyle(.borderedProminent)
+                        .disabled(store.isApplying)
                 }
             }
             ForEach(MenuBarSectionName.allCases, id: \.self) { section in
@@ -46,16 +51,41 @@ struct LayoutDraftBars: View {
                     row(section)
                 }
             }
-            if let message = draft.message {
+            if let message = draft.message ?? store.message {
                 Text(message).font(.callout).foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// 按屏幕类型预览布局，切换选项本身不触发系统菜单栏重排。
+    private var screenLayoutPicker: some View {
+        let store = appState.layoutFeedback.screenLayouts
+        return VStack(alignment: .leading, spacing: 6) {
+            Picker("Screen Layout", selection: Binding(get: { store.selected }, set: {
+                store.selection = $0
+                appState.layoutFeedback.draft.message = nil
+            })) {
+                ForEach(ScreenLayoutKind.allCases) { kind in Text(kind.title).tag(kind) }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 300)
+            .disabled(appState.layoutFeedback.draft.isEditing || store.isApplying)
+            Text(store.isPreviewingOtherScreen
+                ? "Previewing another screen type. Saving keeps this layout without changing the current menu bar."
+                : "This layout applies to the current screen type. Saved layouts switch automatically with the active menu bar.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: ScreenLayoutStore.changed)) { _ in store.reload() }
     }
 
     /// 编辑期间读取固定快照，非编辑状态只展示当前清单。
     private func items(in section: MenuBarSectionName) -> [MenuBarItem] {
         if appState.layoutFeedback.draft.isEditing {
             return appState.layoutFeedback.draft.rows[section, default: []]
+        }
+        let store = appState.layoutFeedback.screenLayouts
+        if store.isPreviewingOtherScreen, let layout = store.layout(for: store.selected) {
+            return ScreenLayoutStore.rows(for: layout, items: appState.itemManager.managedItems)[section, default: []]
         }
         return LayoutDisplayedItems.items(
             in: section,
@@ -132,6 +162,7 @@ private struct LayoutDraftTile: View {
             .frame(height: 28)
             .padding(4)
             .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
             .help(item.displayName + "\n" + item.tag.title)
             .accessibilityLabel(item.displayName + " " + item.tag.title)
     }

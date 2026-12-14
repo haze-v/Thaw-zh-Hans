@@ -153,7 +153,6 @@ extension ProfileManager {
                 }
             }
             .store(in: &cancellables)
-
         Task { [weak self] in await self?.applyStartupProfile() }
     }
 
@@ -170,6 +169,7 @@ extension ProfileManager {
         } catch {
             diagLog.debug("No active Focus Filter on startup: \(error)")
         }
+        if let appState, await appState.layoutFeedback.screenLayouts.applyForCurrentScreen(appState: appState) { return }
         // Always apply spacing to correct offsets left by another display's session; matching offsets no-op.
         await applyProfileForSpaceOrDisplay()
     }
